@@ -9,7 +9,26 @@ const POOL_SHOW = 150;
 const UNKNOWN = 'XX';
 
 const proxyOf = (id) => S.proxies.find((p) => p.id === id);
-const colorOf = (k) => S.colors.find((c) => c.key === k);
+// main.js colorOf ile aynı: 10'dan sonraki kimlikler "Kırmızı 2" gibi koyu/açık tonlar
+const BASE_COLORS = [['red', 'Kırmızı', '#e5484d'], ['orange', 'Turuncu', '#f76b15'], ['yellow', 'Sarı', '#ffc53d'], ['green', 'Yeşil', '#30a46c'], ['teal', 'Turkuaz', '#12a594'],
+  ['blue', 'Mavi', '#0090ff'], ['navy', 'Lacivert', '#3e63dd'], ['purple', 'Mor', '#8e4ec6'], ['pink', 'Pembe', '#d6409f'], ['brown', 'Kahverengi', '#a07553']];
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (v) => Math.round(amt < 0 ? v * (1 + amt) : v + (255 - v) * amt);
+  return '#' + [n >> 16, (n >> 8) & 255, n & 255].map((v) => f(v).toString(16).padStart(2, '0')).join('');
+}
+const colorCache = new Map();
+function colorOf(k) {
+  if (colorCache.has(k)) return colorCache.get(k);
+  const m = /^([a-z]+)(\d*)$/.exec(String(k || ''));
+  const b = m && BASE_COLORS.find((c) => c[0] === m[1]);
+  if (!b) return undefined;
+  const r = Number(m[2] || 1);
+  const amt = r % 2 === 0 ? -Math.min(0.5, 0.22 * (r / 2)) : Math.min(0.6, 0.28 * ((r - 1) / 2));
+  const c = r <= 1 ? { key: b[0], name: b[1], hex: b[2] } : { key: b[0] + r, name: `${b[1]} ${r}`, hex: shade(b[2], amt) };
+  colorCache.set(k, c);
+  return c;
+}
 const slotOf = (k) => S.slots.find((s) => s.key === k);
 const activeTab = () => S.tabs.find((t) => t.id === S.activeTabId);
 const parseSlot = (k) => { const [cc, color] = String(k).split(':'); return { cc, color }; };
@@ -135,13 +154,60 @@ function groupChip(g) {
   return node;
 }
 
+/* ---------- Tezgahlar (grupların üst katmanı) ---------- */
+
+let renamingBench = null;
+function benchDropTarget(node, benchId) {
+  node.addEventListener('dragover', (e) => { if (hasGroupDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; node.classList.add('drop-over'); } });
+  node.addEventListener('dragleave', () => node.classList.remove('drop-over'));
+  node.addEventListener('drop', (e) => {
+    node.classList.remove('drop-over');
+    const gid = e.dataTransfer.getData(GDND);
+    if (gid) { e.preventDefault(); e.stopPropagation(); pt.benchAddGroup(benchId, gid); }
+  });
+}
+function benchChip(b) {
+  if (renamingBench === b.id) {
+    const input = el('input', { class: 'gchip-rename bench', value: b.name, maxlength: '30', 'aria-label': 'Tezgah adı' });
+    const done = (save) => { if (renamingBench !== b.id) return; renamingBench = null; if (save && input.value.trim()) pt.renameBench(b.id, input.value); render(); };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); });
+    input.addEventListener('blur', () => done(true));
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+    return input;
+  }
+  const node = el('button', {
+    class: 'bchip' + (S.benchId === b.id ? ' current' : ''),
+    title: `${b.name}: içindeki grupları göster\nGrup etiketini buraya sürükleyin: grubu bu tezgaha koyar\nÇift tık: yeniden adlandır · Sağ tık: seçenekler`,
+    onclick: () => pt.selectBench(b.id),
+    ondblclick: () => { renamingBench = b.id; render(); },
+    oncontextmenu: (e) => { e.preventDefault(); pt.benchMenu(b.id); },
+  }, b.name, el('span', { class: 'n' }, String(b.groupIds.length)));
+  benchDropTarget(node, b.id);
+  return node;
+}
+function renderBenches() {
+  const editing = document.querySelector('#benches .gchip-rename');
+  if (renamingBench && editing) return;
+  const benches = S.benches || [];
+  const free = (S.groups || []).filter((g) => !g.benchId).length;
+  const none = el('button', {
+    class: 'bchip loose' + (S.benchId ? '' : ' current'),
+    title: 'Hiçbir tezgaha ait olmayan gruplar\nGrup etiketini buraya sürükleyin: tezgahtan çıkarır',
+    onclick: () => pt.selectBench(null),
+  }, 'Tezgahsız', el('span', { class: 'n' }, String(free)));
+  benchDropTarget(none, null);
+  const add = el('button', { class: 'bchip add', title: 'Yeni tezgah: grupları içine sürükleyip bırakın', onclick: () => pt.createBench() }, '+ Yeni tezgah');
+  $('benches').replaceChildren(none, ...benches.map(benchChip), add);
+}
+
 function renderGroups() {
   if (dragGroupId) return;
+  renderBenches();
   // Grup adı yazılırken satırı yeniden çizme: kutu silinip odak kaybolur ve hemen kapanır
   const editing = document.querySelector('#groups .gchip-rename');
   if (renamingGroup && editing) { renderWinTitle(); return; }
   const box = $('groups');
-  const groups = S.groups || [];
+  const groups = (S.groups || []).filter((g) => (g.benchId || null) === (S.benchId || null));
   const loose = S.tabs.filter((t) => !groupOfTab(t.id)).length;
   const looseChip = el('button', {
     class: 'gchip loose' + (S.currentGroupId ? '' : ' current'),
@@ -149,7 +215,8 @@ function renderGroups() {
     onclick: () => pt.ungroupedView(),
   }, 'Grupsuz', el('span', { class: 'n' }, String(loose)));
   tabDropTarget(looseChip, null);
-  const addChip = el('button', { class: 'gchip add', title: 'Sekmeleri seçip yeni grup oluştur (en fazla 6)', onclick: () => enterSelect(S.activeTabId) }, '+ Yeni grup');
+  const curBench = S.benchId && (S.benches || []).find((b) => b.id === S.benchId);
+  const addChip = el('button', { class: 'gchip add', title: `Yeni grup: önce bir sekme açın (ülke ve renk seçin), sonra + ile ekleyin (en fazla 6)${curBench ? `\n${curBench.name} içine eklenir` : ''}`, onclick: () => pt.openPicker(null, 'new') }, '+ Yeni grup');
   box.replaceChildren(looseChip, ...groups.map(groupChip), addChip);
   renderWinTitle();
 }
@@ -182,12 +249,12 @@ function renderTabs() {
   const box = $('tabs');
   box.replaceChildren();
   // Sekme satırı yalnızca bulunulan grubun (ya da grupsuz) sekmelerini gösterir
-  const cur = S.currentGroupId || null;
+  const cur = (S.pickerOpen && S.pickerGroupId === 'new') ? '__new' : (S.currentGroupId || null);
   const shown = S.tabs.filter((t) => ((groupOfTab(t.id) || {}).id || null) === cur);
   const narrow = shown.length > 6;
   const curGroup = cur && (S.groups || []).find((g) => g.id === cur);
   const lbl = $('tabrowLabel');
-  lbl.textContent = curGroup ? curGroup.name : 'Grupsuz';
+  lbl.textContent = curGroup ? curGroup.name : cur === '__new' ? 'Yeni grup' : 'Grupsuz';
   lbl.className = 'tabrow-label' + (curGroup ? '' : ' loose');
   lbl.title = curGroup ? `Şu an ${curGroup.name} grubundasınız` : 'Şu an gruba ait olmayan sekmeler';
   S.tabs.forEach((t, index) => {
@@ -251,6 +318,13 @@ function renderTabs() {
     }, svg(ICON.close, 12)));
     box.append(node);
   });
+  // Yeni sekme açılıyor: IP seçilene kadar sekme çubuğunda yer tutucu
+  if (S.pickerOpen) {
+    const ng = S.pickerGroupId === 'new';
+    box.append(el('div', { class: 'tab active pending', title: 'IP seçin: ülke ve renk', onclick: () => {} },
+      el('span', { class: 'fav-ph' }), el('span', { class: 'title' }, ng ? 'Yeni grup · IP seçin' : 'Yeni sekme · IP seçin'),
+      el('button', { class: 'close', 'aria-label': 'Vazgeç', title: 'Vazgeç', onclick: (e) => { e.stopPropagation(); pt.closePicker(); } }, svg(ICON.close, 12))));
+  }
 }
 
 function tabTitle(t) {
@@ -265,6 +339,11 @@ function renderGrid() {
   const layer = $('gridLayer');
   const on = S.tiles && S.tiles.length > 0;
   layer.hidden = !on;
+  // Izgarada üst adres çubuğu yok: grid / + / havuz düğmeleri sekme satırına geçer
+  document.body.classList.toggle('grid', on);
+  const tools = $('tools');
+  const home = on ? $('tabTools') : $('menuBtn').parentNode;
+  if (tools.parentNode !== home) { if (on) home.append(tools); else home.insertBefore(tools, $('menuBtn')); }
   $('gridBtn').setAttribute('aria-pressed', String(!!S.gridGroupId));
   $('gridBtn').title = S.gridGroupId ? 'Tek sekme görünümüne dön (Ctrl/⌘+Shift+G)' : 'Sekmeleri yan yana göster: grup seç ya da oluştur, en fazla 6 (Ctrl/⌘+Shift+G)';
   // + düğmesi: gösterilen gruba sekme ekle
@@ -333,12 +412,19 @@ function buildTile(id) {
   T.forward = navBtn('forward', 'İleri');
   T.reload = navBtn('reload', 'Yenile');
   T.input = el('input', { class: 'tile-addr', spellcheck: 'false', 'aria-label': 'Adres', placeholder: 'Adres yazın veya arayın' });
-  T.input.addEventListener('focus', () => { T.editing = true; T.input.select(); pt.activateTab(id); });
+  // Odak sayfaya kaçmasın: kutu etkinleşir ama yazı bu kutuda kalır
+  T.input.addEventListener('focus', () => { T.editing = true; T.input.select(); if (S.activeTabId !== id) pt.activateTab(id, { focus: false }); });
   T.input.addEventListener('blur', () => { T.editing = false; T.input.value = T.url; });
   T.input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); T.editing = false; pt.goTab(id, T.input.value); T.input.blur(); }
     if (e.key === 'Escape') { T.input.value = T.url; T.input.blur(); }
   });
+  T.zoom = el('button', { class: 'zoom-badge', hidden: true, title: 'Yakınlaştırma: tıklayınca %100', onmousedown: (e) => e.stopPropagation(), onclick: () => pt.zoomTab(id, 0) });
+  T.menu = el('button', {
+    class: 'tnav tmenu', 'aria-label': 'Menü', title: 'Menü: yakınlaştırma, yazdır, site izinleri',
+    onmousedown: (e) => e.stopPropagation(),
+    onclick: () => { const r = T.menu.getBoundingClientRect(); pt.pageMenu(id, r.left, r.bottom + 2); },
+  }, svg('<path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>', 14));
   T.note = el('span', { class: 'tile-note' });
   T.ip = el('span', { class: 'tile-ip' });
   T.close = el('button', { class: 'close', 'aria-label': 'Sekmeyi kapat', onmousedown: (e) => e.stopPropagation(), onclick: () => pt.closeTab(id) }, svg(ICON.close, 12));
@@ -346,7 +432,7 @@ function buildTile(id) {
     class: 'tile-head',
     onmousedown: (e) => { if (!e.target.closest('input, button')) pt.activateTab(id); },
     oncontextmenu: (e) => { e.preventDefault(); pt.tabMenu(id); },
-  }, T.grip, T.back, T.forward, T.reload, T.input, T.note, T.ip, T.close);
+  }, T.grip, T.back, T.forward, T.reload, T.input, T.zoom, T.menu, T.note, T.ip, T.close);
   T.el = el('div', { class: 'tile' }, T.head);
   // Kutu sürüklenirken sayfalar çekilir; bütün kutu bırakma hedefi olur
   T.el.addEventListener('dragover', (e) => { if (hasTileDrag(e) && dragTileId !== id) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; T.el.classList.add('swap-over'); } });
@@ -374,6 +460,9 @@ function updateTile(T, r, t) {
   T.url = t.url && t.url !== 'about:blank' ? t.url : '';
   if (!T.editing) T.input.value = T.url;
   T.input.title = tabTitle(t);
+  const zp = Math.round((t.zoom || 1) * 100);
+  T.zoom.hidden = zp === 100;
+  T.zoom.textContent = `%${zp}`;
   T.note.textContent = p && p.note ? p.note : '';
   T.note.hidden = !(p && p.note);
   T.ip.textContent = p ? p.exitIp : (t.slot ? (t.connecting ? 'denetleniyor…' : 'IP yok') : 'gerçek IP');
@@ -411,6 +500,9 @@ function renderNav() {
     addressDirty = false;
   }
   $('addressForm').classList.toggle('insecure', !!(t && /^http:/.test(t.url)));
+  const zp = t ? Math.round((t.zoom || 1) * 100) : 100;
+  $('zoomBadge').hidden = zp === 100;
+  $('zoomBadge').textContent = `%${zp}`;
 
   const errEl = $('loadError');
   if (t && t.error) {
@@ -451,8 +543,18 @@ function renderNav() {
     sb.querySelector('[data-a="go"]').disabled = selected.size < 1;
   }
 
+  // Site izin isteği (Chrome gibi): bildirim, konum, kamera/mikrofon
+  const pp = S.permPrompt;
+  const pb = $('permPrompt');
+  if (pp && !pr) {
+    pb.hidden = false;
+    const tt = S.tabs.find((x) => x.id === pp.tabId);
+    pb.querySelector('.perm-text').textContent = `${hostOf(pp.origin)} (${identLabel(pp.ident)}${tt && tt.id !== S.activeTabId ? ', başka sekme' : ''}) şunu istiyor: ${pp.what}${pp.more > 0 ? ` · +${pp.more} istek daha` : ''}`;
+    pb.dataset.id = pp.id;
+  } else pb.hidden = true;
+
   const n = $('notice');
-  if (!pr && !selectMode && S.notice && Date.now() - S.notice.at < 20000) {
+  if (!pr && !pp && !selectMode && S.notice && Date.now() - S.notice.at < 20000) {
     n.hidden = false; n.className = 'notice ' + S.notice.kind; n.textContent = S.notice.text; n.title = 'Kapatmak için tıklayın';
   } else n.hidden = true;
 
@@ -486,6 +588,7 @@ function renderPicker() {
   document.body.classList.toggle('drawer-open', !!S.drawerOpen);
   if (!S.pickerOpen) return;
   $('pickerClose').hidden = S.tabs.length === 0;
+  $('pickerCount').textContent = `Her ülkenin ${S.perCountry || 10} rengi var (Ayarlar'dan artırılabilir)`;
   $('pickerEmpty').hidden = S.countries.length > 0;
   $('countryJump').replaceChildren(...(S.countries.length > 1 ? S.countries.map((c) => el('button', {
     onclick: () => document.getElementById('cc-' + c.cc)?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
@@ -565,7 +668,7 @@ function renderIdentities() {
     const slots = S.slots.filter((s) => s.cc === c.cc);
     const openN = slots.filter((s) => s.openCount).length;
     const d = el('details', { class: 'cgroup', open: openGroups.has(c.cc) || openN > 0 },
-      el('summary', {}, flagImg(c.cc), c.name, el('span', { class: 'count' }, `${slots.filter((s) => s.proxyId).length}/10 hazır${openN ? ` · ${openN} açık` : ''}`)),
+      el('summary', {}, flagImg(c.cc), c.name, el('span', { class: 'count' }, `${slots.filter((s) => s.proxyId).length}/${slots.length} hazır${openN ? ` · ${openN} açık` : ''}`)),
       el('ul', { class: 'slots' }, ...slots.map((s) => {
         const col = colorOf(s.color);
         const p = s.proxyId && proxyOf(s.proxyId);
@@ -612,6 +715,10 @@ function renderPasswords() {
     el('div', { class: 'actions' }, el('button', { class: 'btn ghost small', onclick: () => pt.pwUnnever(o) }, 'Listeden çıkar')))));
 }
 
+function renderCount() {
+  for (const id of ['perCountry', 'perCountry2']) { const i = $(id); if (document.activeElement !== i) i.value = S.perCountry || 10; }
+  $('idsHint').textContent = `Her ülkenin ${S.perCountry || 10} kimliği. IP çökerse aynı ülkeden yenisi gelir; çerezler ve girişler kimlikte kalır.`;
+}
 function renderDrawer() {
   $('drawer').hidden = !S.drawerOpen;
   if (!S.drawerOpen) return;
@@ -619,6 +726,7 @@ function renderDrawer() {
   document.querySelectorAll('.drawer-body').forEach((p) => { p.hidden = p.dataset.panel !== drawerTab; });
   const focus = document.activeElement;
   if (focus && $('drawer').contains(focus) && focus.matches('.item input, .item select')) return; // yazarken yeniden çizme
+  renderCount();
   if (drawerTab === 'pool') renderPool();
   else if (drawerTab === 'ids') renderIdentities();
   else renderPasswords();
@@ -632,7 +740,23 @@ function render() { renderEdges(); renderGroups(); renderTabs(); renderNav(); re
 
 /* ---------- Olaylar ---------- */
 
-$('newTab').onclick = () => pt.openPicker();
+// Yeni sekme bulunulan gruba girer (yer varsa); IP seçici hemen açılır
+function newTabTarget() {
+  const g = S.currentGroupId && (S.groups || []).find((x) => x.id === S.currentGroupId);
+  return g && g.tabIds.length < (S.groupMax || 6) ? g.id : null;
+}
+$('newTab').onclick = () => pt.openPicker(null, newTabTarget());
+$('menuBtn').onclick = () => { const r = $('menuBtn').getBoundingClientRect(); pt.pageMenu(S.activeTabId, r.right - 230, r.bottom + 2); };
+$('zoomBadge').onclick = () => { if (S.activeTabId) pt.zoomTab(S.activeTabId, 0); };
+$('permPrompt').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-a]');
+  if (b) pt.permAnswer($('permPrompt').dataset.id, b.dataset.a === 'allow');
+});
+for (const id of ['perCountry', 'perCountry2']) {
+  $(id).addEventListener('change', (e) => { const v = Math.round(Number(e.target.value)); if (v >= 1) pt.setSettings({ perCountry: v }); });
+  $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
+}
+pt.onBenchRename((id) => { renamingBench = id; render(); });
 $('gridBtn').onclick = () => { if (selectMode) exitSelect(); else pt.toggleGrid(); };
 $('gridAddBtn').onclick = () => { if (S.gridGroupId) pt.openPicker(null, S.gridGroupId); };
 $('gridDrop').addEventListener('dragover', (e) => { if (hasTabDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; $('gridDrop').classList.add('over'); } });
@@ -654,7 +778,7 @@ pt.onGroupRename((id) => { renamingGroup = id; render(); });
 // Sekme çubuğunun boş yerine bırakılan sekme sona eklenir (başka pencereden de)
 $('tabbar').addEventListener('dragover', (e) => { if (hasTabDrag(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } });
 $('tabbar').addEventListener('drop', (e) => { if (!e.target.closest('.tab')) dropAt(e, S.tabs.length); });
-$('tabbar').addEventListener('dblclick', (e) => { if (e.target.classList.contains('drag-space') || e.target.id === 'tabs') pt.openPicker(); });
+$('tabbar').addEventListener('dblclick', (e) => { if (e.target.classList.contains('drag-space') || e.target.id === 'tabs') pt.openPicker(null, newTabTarget()); });
 $('back').onclick = () => pt.back();
 $('forward').onclick = () => pt.forward();
 $('reload').onclick = () => { const t = activeTab(); if (t && t.loading) pt.stop(); else pt.reload(); };
@@ -726,8 +850,13 @@ $('importBtn').onclick = async () => {
   $('importText').value = bad.join('\n');
 };
 
-pt.onFocusAddress(() => { addr.focus(); addr.select(); });
-pt.onState((s) => { S = s; render(); });
+pt.onFocusAddress(() => {
+  // Izgarada etkin kutunun kendi adres çubuğu
+  const T = S.tiles && S.tiles.length && tileEls.get(S.activeTabId);
+  if (T) { T.input.focus(); T.input.select(); return; }
+  addr.focus(); addr.select();
+});
+pt.onState((s) => { S = s; try { render(); } catch (e) { console.error('render: ' + e.stack); } });
 pt.getState().then((s) => { S = s; render(); });
 setInterval(renderNav, 5000);
 

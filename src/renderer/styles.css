@@ -1,7 +1,9 @@
 :root {
+  --bench-h: 28px;       /* tezgah satırı = main.js BENCH_H */
   --group-h: 34px;       /* grup satırı */
   --tab-h: 38px;
-  --nav-h: 46px;          /* toplam 118px = main.js TOP_H */
+  --nav-h: 46px;          /* toplam = main.js TOP_H; ızgarada adres çubuğu yok (GRID_TOP_H) */
+  --top-h: calc(var(--bench-h) + var(--group-h) + var(--tab-h) + var(--nav-h));
   --status-h: 30px;       /* = main.js BOTTOM_H */
   --drawer-w: 420px;      /* = main.js DRAWER_W */
   --bg: #e7e6e2;
@@ -39,12 +41,12 @@ kbd { font: 11px ui-monospace, Menlo, monospace; padding: 1px 4px; border: 1px s
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 /* ---------- Sekme çubuğu ---------- */
-.chrome { position: fixed; inset: 0 0 auto 0; height: calc(var(--group-h) + var(--tab-h) + var(--nav-h)); z-index: 2; }
+.chrome { position: fixed; inset: 0 0 auto 0; height: var(--top-h); z-index: 2; }
 .tabbar {
   height: var(--tab-h); display: flex; align-items: flex-end; gap: 3px;
   padding: 0 8px; background: var(--bg); -webkit-app-region: drag;
 }
-body.mac .grouprow { padding-left: 80px; }
+body.mac .benchrow { padding-left: 80px; }
 .tabs { display: flex; align-items: flex-end; gap: 3px; min-width: 0; flex: 0 1 auto; overflow: hidden; height: 100%; }
 .drag-space { flex: 1; height: 100%; }
 
@@ -142,7 +144,7 @@ body.mac .grouprow { padding-left: 80px; }
 
 /* ---------- Ülke ve renk seçici ---------- */
 .picker {
-  position: fixed; top: calc(var(--group-h) + var(--tab-h) + var(--nav-h)); left: 0; right: 0; bottom: var(--status-h);
+  position: fixed; top: var(--top-h); left: 0; right: 0; bottom: var(--status-h);
   background: var(--bar); overflow: auto; padding: 32px 32px 40px;
 }
 body.drawer-open .picker { right: var(--drawer-w); }
@@ -214,7 +216,7 @@ body.drawer-open .picker { right: var(--drawer-w); }
 
 /* ---------- Çekmece ---------- */
 .drawer {
-  position: fixed; top: calc(var(--group-h) + var(--tab-h) + var(--nav-h)); right: 0; bottom: var(--status-h); width: var(--drawer-w);
+  position: fixed; top: var(--top-h); right: 0; bottom: var(--status-h); width: var(--drawer-w);
   background: var(--bar); border-left: 1px solid var(--line); display: flex; flex-direction: column; z-index: 2;
 }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 10px 6px 16px; }
@@ -359,7 +361,7 @@ details.cgroup .slots { padding: 0 8px 8px; }
 
 /* Izgaraya sekme bırakma alanı */
 .grid-drop {
-  position: fixed; top: calc(var(--group-h) + var(--tab-h) + var(--nav-h)); left: 0; right: 0; bottom: var(--status-h);
+  position: fixed; top: var(--top-h); left: 0; right: 0; bottom: var(--status-h);
   z-index: 3; padding: 14px; background: color-mix(in srgb, var(--bar) 55%, transparent);
 }
 body.drawer-open .grid-drop { right: var(--drawer-w); }
@@ -450,3 +452,61 @@ body.edges .rz { display: block; }
 .rz[data-e="sw"] { left: 0; bottom: 0; width: 12px; height: 12px; cursor: nesw-resize; }
 /* Sayfalar kenardan içeride olduğu için kenar şeridi ince bir çerçeve gibi görünür */
 body.edges { background: color-mix(in srgb, var(--bg) 82%, var(--ink)); }
+
+/* ---------- Tezgah satırı (en üst) ---------- */
+.benchrow {
+  height: var(--bench-h); display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  background: color-mix(in srgb, var(--bg) 70%, var(--ink)); -webkit-app-region: drag;
+}
+.row-cap { flex: none; font-size: 10px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); width: 46px; }
+.benches { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; flex: 0 1 auto; }
+.bchip {
+  -webkit-app-region: no-drag; flex: none; display: inline-flex; align-items: center; gap: 6px; height: 21px; padding: 0 9px;
+  border-radius: 5px; border: 1.5px solid color-mix(in srgb, var(--ink) 30%, transparent); background: transparent;
+  color: var(--ink); font-size: 11.5px; font-weight: 700; white-space: nowrap; transition: background-color .12s, transform .08s, border-color .12s;
+}
+.bchip:hover { background: color-mix(in srgb, var(--ink) 10%, transparent); }
+.bchip:active { transform: scale(.96); }
+.bchip .n { font-weight: 500; opacity: .7; }
+.bchip.current { background: var(--accent); border-color: var(--accent); color: #fff; }
+.bchip.loose { border-style: dashed; }
+.bchip.loose.current { background: var(--ink); border-color: var(--ink); color: var(--bar); border-style: solid; }
+.bchip.add { border-style: dashed; opacity: .8; }
+.bchip.drop-over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 25%, transparent); color: var(--ink); }
+.gchip-rename.bench { height: 21px; border-radius: 5px; }
+
+/* ---------- Izgara: üst adres çubuğu yok, her kutunun kendi çubuğu var ---------- */
+body.grid { --top-h: calc(var(--bench-h) + var(--group-h) + var(--tab-h)); }
+body.grid .navbar { display: none; }
+.tab-tools { display: flex; align-items: center; gap: 2px; align-self: center; }
+.tools { display: contents; }
+.tab-tools .tools { display: flex; align-items: center; gap: 2px; }
+.tab-tools .icon-btn { width: 28px; height: 28px; }
+.tab-tools #nextIpBtn { display: none; }
+.tile .tmenu svg { width: 14px; height: 14px; }
+
+/* Yeni sekme yer tutucusu (IP seçilirken) */
+.tab.pending { color: var(--bar); background: repeating-linear-gradient(135deg, var(--ink) 0 8px, color-mix(in srgb, var(--ink) 82%, var(--bar)) 8px 16px); }
+.tab.pending .fav-ph { background: #3dd68c; box-shadow: none; }
+
+/* Yakınlaştırma rozeti */
+.zoom-badge {
+  flex: none; height: 20px; padding: 0 7px; border: 0; border-radius: 10px; font-size: 11px; font-weight: 700;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-variant-numeric: tabular-nums;
+}
+.zoom-badge:hover { background: color-mix(in srgb, var(--accent) 26%, transparent); }
+.tile .zoom-badge { background: rgba(255,255,255,.88); color: #0b6bcb; }
+
+/* Site izin isteği */
+.perm-prompt {
+  display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 4px 0 8px; height: 26px; border-radius: 6px;
+  background: color-mix(in srgb, var(--warn) 18%, var(--bar)); animation: permIn .25s ease-out;
+}
+.perm-prompt svg { width: 14px; height: 14px; color: var(--warn); }
+.perm-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; font-weight: 600; }
+.perm-prompt .btn.small { height: 22px; padding: 0 8px; font-size: 11.5px; }
+@keyframes permIn { from { transform: translateY(6px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .perm-prompt { animation: none; } }
+
+.num-input { width: 72px; height: 28px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); padding: 0 8px; text-align: right; }
+.top-field { margin: 4px 0 4px; }

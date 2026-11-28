@@ -1,6 +1,42 @@
 // Web sayfalarında çalışan yalıtılmış betik: şifre yakalama ve otomatik doldurma.
 // Sayfanın kendi JavaScript'i bu betiğe ve ipcRenderer'a erişemez (contextIsolation).
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, contextBridge } = require('electron');
+
+/* ---------- Site izinleri: henüz sorulmamışsa site "default / prompt" görsün ----------
+ * Electron izni yalnızca "verildi / reddedildi" diye bildirir. Henüz karar verilmemiş izinler
+ * "denied" görünürse siteler hiç sormaz; Chrome'daki gibi "default" gösterip sormalarını sağlarız. */
+try {
+  const undecided = (location.protocol === 'http:' || location.protocol === 'https:') ? ipcRenderer.sendSync('perm:undecided', location.origin) : [];
+  if (undecided && undecided.length && contextBridge.executeInMainWorld) {
+    contextBridge.executeInMainWorld({
+      args: [undecided],
+      func: (names) => {
+        const open = new Set(names);
+        const N = window.Notification;
+        if (N && open.has('notifications')) {
+          const desc = Object.getOwnPropertyDescriptor(N, 'permission');
+          const req = N.requestPermission.bind(N);
+          Object.defineProperty(N, 'permission', { configurable: true, get: () => (open.has('notifications') ? 'default' : desc.get.call(N)) });
+          N.requestPermission = function (cb) {
+            return req().then((r) => { open.delete('notifications'); if (typeof cb === 'function') cb(r); return r; });
+          };
+        }
+        const P = navigator.permissions;
+        if (P && P.query) {
+          const q = P.query.bind(P);
+          const map = { notifications: 'notifications', geolocation: 'geolocation', camera: 'camera', microphone: 'microphone' };
+          P.query = function (d) {
+            return q(d).then((st) => {
+              const n = d && map[d.name];
+              if (!n || !open.has(n) || st.state !== 'denied') return st;
+              return new Proxy(st, { get: (t, k) => (k === 'state' ? 'prompt' : typeof t[k] === 'function' ? t[k].bind(t) : t[k]) });
+            });
+          };
+        }
+      },
+    });
+  }
+} catch { /* izin yaması olmadan devam */ }
 
 const visible = (el) => {
   if (!el || el.disabled || el.readOnly) return false;

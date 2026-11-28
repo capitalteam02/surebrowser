@@ -18,7 +18,9 @@ const updater = require('./updater');
  * - Uygulama kapanırken sekmeler, sıraları, geçmişleri ve etkin sekme kaydedilir; açılışta geri gelir.
  */
 
-const TOP_H = 118;      // renderer/styles.css --group-h + --tab-h + --nav-h
+const BENCH_H = 28, GROUP_H = 34, TAB_H = 38, NAV_H = 46;   // renderer/styles.css --bench-h, --group-h, --tab-h, --nav-h
+const TOP_H = BENCH_H + GROUP_H + TAB_H + NAV_H;
+const GRID_TOP_H = BENCH_H + GROUP_H + TAB_H;   // ızgarada üst adres çubuğu yok: her kutunun kendi çubuğu var
 const BOTTOM_H = 30;    // renderer/styles.css --status-h
 const DRAWER_W = 420;
 // Windows: pencere kenarlarında tutma şeridi kalsın diye sayfalar kenardan içeri alınır (renderer/styles.css .rz)
@@ -36,7 +38,24 @@ const COLORS = [
   { key: 'pink', name: 'Pembe', hex: '#d6409f' },
   { key: 'brown', name: 'Kahverengi', hex: '#a07553' },
 ];
-const colorOf = (k) => COLORS.find((c) => c.key === k);
+// 10'dan fazla kimlik: renkler "Kırmızı 2", "Kırmızı 3"… diye koyu/açık tonlarla tekrar eder
+function shade(hex, amt) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = (v) => Math.round(amt < 0 ? v * (1 + amt) : v + (255 - v) * amt);
+  return '#' + [n >> 16, (n >> 8) & 255, n & 255].map((v) => f(v).toString(16).padStart(2, '0')).join('');
+}
+function colorOf(k) {
+  const m = /^([a-z]+)(\d*)$/.exec(String(k || ''));
+  const base = m && COLORS.find((c) => c.key === m[1]);
+  if (!base) return undefined;
+  const r = Number(m[2] || 1);
+  if (r <= 1) return base;
+  const amt = r % 2 === 0 ? -Math.min(0.5, 0.22 * (r / 2)) : Math.min(0.6, 0.28 * ((r - 1) / 2));
+  return { key: base.key + r, name: `${base.name} ${r}`, hex: shade(base.hex, amt) };
+}
+const DEFAULT_PER_COUNTRY = 10;
+const perCountry = () => Math.max(1, Math.min(200, Math.round(Number(store.settings.perCountry) || DEFAULT_PER_COUNTRY)));
+const palette = () => Array.from({ length: perCountry() }, (_, i) => colorOf(COLORS[i % 10].key + (i >= 10 ? Math.floor(i / 10) + 1 : '')));
 const UNKNOWN_CC = 'XX';
 const regionNames = new Intl.DisplayNames(['tr'], { type: 'region' });
 const countryName = (cc) => (cc === UNKNOWN_CC ? 'Ülkesi bilinmeyen' : (() => { try { return regionNames.of(cc); } catch { return cc; } })());
@@ -62,6 +81,8 @@ const CHROME_UA = (() => {
   return `Mozilla/5.0 (${os}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v}.0.0.0 Safari/537.36`;
 })();
 app.setName('SureBrowser');
+// Windows: site bildirimlerinin görünmesi için uygulama kimliği (package.json build.appId ile aynı)
+if (process.platform === 'win32') app.setAppUserModelId('com.surebrowser.app');
 app.userAgentFallback = CHROME_UA;
 if (process.env.PT_USER_DATA) app.setPath('userData', process.env.PT_USER_DATA);
 
@@ -70,7 +91,8 @@ if (process.env.PT_USER_DATA) app.setPath('userData', process.env.PT_USER_DATA);
 const storeFile = () => path.join(app.getPath('userData'), 'surebrowser.json');
 let store = {
   version: 3, proxies: [], slots: {}, windows: [], passwords: [], neverSave: [], used: [],
-  settings: { search: 'duckduckgo', savePasswords: true, autofill: true },
+  settings: { search: 'duckduckgo', savePasswords: true, autofill: true, perCountry: 10 },
+  perms: {},   // "kimlik|origin" → { notifications: 'allow' | 'block', ... }
 };
 
 const encrypt = (s) => (s && safeStorage.isEncryptionAvailable() ? 'enc:' + safeStorage.encryptString(s).toString('base64') : s || '');
@@ -97,6 +119,7 @@ function loadStore() {
     neverSave: raw.neverSave || [],
     used: v3 ? (raw.used || []) : [],
     settings: { ...store.settings, ...(raw.settings || {}) },
+    perms: raw.perms || {},
   };
 }
 
@@ -129,7 +152,9 @@ function saveNow() {
       groups: W.groups.map((g) => ({ id: g.id, name: g.name, tabIds: g.tabIds.slice() })),
       gridGroupId: W.gridGroupId,
       activeTabId: W.activeTabId,
-      tabs: tabsOf(W).map((t) => ({ id: t.id, slot: t.slot, url: t.url, title: t.title, history: tabHistory(t) })),
+      tabs: tabsOf(W).map((t) => ({ id: t.id, slot: t.slot, url: t.url, title: t.title, zoom: t.zoom || 1, history: tabHistory(t) })),
+      benches: W.benches.map((b) => ({ id: b.id, name: b.name, groupIds: b.groupIds.slice() })),
+      benchId: W.benchId || null,
     })).filter((w) => w.tabs.length),
   };
   delete data.tabs; delete data.activeTabId;
@@ -210,7 +235,7 @@ function activeCountries() {
     .map(([cc, s]) => ({ cc, name: countryName(cc), ok: s.ok, dead: s.dead }))
     .sort((a, b) => (a.cc === 'TR' ? -1 : b.cc === 'TR' ? 1 : 0) || (a.cc === UNKNOWN_CC) - (b.cc === UNKNOWN_CC) || b.ok - a.ok || a.name.localeCompare(b.name, 'tr'));
 }
-const allSlotKeys = () => activeCountries().flatMap((c) => COLORS.map((col) => slotKey(c.cc, col.key)));
+const allSlotKeys = () => { const pal = palette(); return activeCountries().flatMap((c) => pal.map((col) => slotKey(c.cc, col.key))); };
 
 /* ---------------- Sağlık kontrolü ---------------- */
 
@@ -415,9 +440,9 @@ function prepareSession(ses) {
   if (prepared.has(ses)) return;
   prepared.add(ses);
   ses.setUserAgent(CHROME_UA);
-  // İzin sorusu yok: siteler istediği izni alır
-  ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(true));
-  ses.setPermissionCheckHandler(() => true);
+  // Bildirim, konum, kamera/mikrofon Chrome gibi sorulur; pano vb. sormadan verilir
+  ses.setPermissionRequestHandler((wc, perm, cb, details) => onPermRequest(wc, perm, cb, details));
+  ses.setPermissionCheckHandler((wc, perm, origin, details) => onPermCheck(wc, perm, origin, details));
   ses.setDevicePermissionHandler(() => true);
   // İndirmeler sormadan İndirilenler klasörüne
   ses.on('will-download', (_e, item) => {
@@ -456,8 +481,9 @@ function snapshot(W) {
   for (const p of store.proxies) { if (p.status === 'ok') counts.ok++; else if (p.status === 'dead') counts.dead++; else counts.unknown++; }
   const countries = activeCountries();
   const slots = [];
+  const pal = palette();
   for (const c of countries) {
-    for (const col of COLORS) {
+    for (const col of pal) {
       const key = slotKey(c.cc, col.key);
       const p = slotProxy(key);
       slots.push({
@@ -471,17 +497,20 @@ function snapshot(W) {
   const mine = tabsOf(W);
   return {
     windowId: W.id, windowCount: liveWins().length, edge: EDGE, maximized: W.win.isMaximized(),
-    colors: COLORS, countries, slots,
+    colors: pal, perCountry: perCountry(), countries, slots,
     tabs: mine.map((t) => ({
       id: t.id, slot: t.slot, proxyId: t.proxyId, title: t.title, url: t.url, favicon: t.favicon,
       loading: t.loading, connecting: t.connecting, blocked: t.blocked, canGoBack: t.canGoBack, canGoForward: t.canGoForward,
-      error: t.error, exitIp: t.exitIp || '',
+      error: t.error, exitIp: t.exitIp || '', zoom: t.zoom || 1,
     })),
     dragging: tabDragging,
     currentGroupId: (currentGroupOf(W) || {}).id || null,
     windowTitle: titleFor(W),
     activeTabId: W.activeTabId, grid: !!W.gridGroupId, gridGroupId: W.gridGroupId, tiles: W.tiles || [],
-    groups: W.groups.map((g) => ({ id: g.id, name: g.name, tabIds: g.tabIds.slice() })), groupMax: GROUP_MAX,
+    groups: W.groups.map((g) => ({ id: g.id, name: g.name, tabIds: g.tabIds.slice(), benchId: (benchOfGroup(W, g.id) || {}).id || null })), groupMax: GROUP_MAX,
+    benches: W.benches.map((b) => ({ id: b.id, name: b.name, groupIds: b.groupIds.slice() })), benchId: W.benchId || null,
+    pickerGroupId: W.pickerOpen ? W.pickerGroupId : null,
+    permPrompt: permPromptFor(W),
     proxies: store.proxies.map((p) => ({ ...p, password: p.password ? '••••' : '' })),
     passwords: store.passwords.map(({ password, ...rest }) => rest),
     neverSave: store.neverSave,
@@ -503,6 +532,8 @@ function titleFor(W) {
   parts.push(t.slot ? slotLabel(t.slot) : 'Proxysiz');
   if (p) parts.push(p.exitIp);
   if (g) parts.push(g.name);
+  const b = W.benchId && benchById(W, W.benchId);
+  if (b) parts.push(b.name);
   return parts.join(' · ') + ' — SureBrowser';
 }
 
@@ -547,30 +578,37 @@ function gridRects(n, area) {
   });
 }
 
-// Izgarada sayfa döşemeye sığsın diye küçültülür; ızgaradan çıkınca eski yakınlaştırma geri gelir
-function applyGridZoom(t, width) {
+// Yakınlaştırma: t.zoom kullanıcının seçtiği oran (Chrome adımları). Izgarada sayfa döşemeye sığsın diye ayrıca küçültülür.
+const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+function applyZoom(t) {
+  if (!t.view || t.view.webContents.isDestroyed()) return;
   const wc = t.view.webContents;
-  if (t.preGridZoom == null) t.preGridZoom = wc.getZoomFactor();
-  const f = Math.max(0.33, Math.min(1, width / 1280));
-  if (Math.abs(wc.getZoomFactor() - f) > 0.01) wc.setZoomFactor(f);
+  const f = (t.fit || 1) * (t.zoom || 1);
+  if (Math.abs(wc.getZoomFactor() - f) > 0.005) wc.setZoomFactor(f);
 }
-function restoreZoom(t) {
-  if (t.preGridZoom != null && t.view) { t.view.webContents.setZoomFactor(t.preGridZoom); t.preGridZoom = null; }
+function stepZoom(t, dir) {
+  if (!t) return;
+  const z = t.zoom || 1;
+  if (dir === 0) t.zoom = 1;
+  else if (dir > 0) t.zoom = ZOOM_STEPS.find((x) => x > z + 0.001) || ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  else t.zoom = [...ZOOM_STEPS].reverse().find((x) => x < z - 0.001) || ZOOM_STEPS[0];
+  applyZoom(t); saveStore(); pushState();
 }
 
 function layout(W) {
   if (!W || W.win.isDestroyed()) return;
   const [w, h] = W.win.getContentSize();
-  const area = { x: EDGE, y: TOP_H, w: Math.max(200, w - (W.drawerOpen ? DRAWER_W : 0) - 2 * EDGE), h: Math.max(0, h - TOP_H - BOTTOM_H) };
   const mine = tabsOf(W);
   const g = W.gridGroupId && groupById(W, W.gridGroupId);
   if (W.gridGroupId && !g) W.gridGroupId = null;
   const gridOn = !!g && !W.pickerOpen;
+  const top = gridOn ? GRID_TOP_H : TOP_H;
+  const area = { x: EDGE, y: top, w: Math.max(200, w - (W.drawerOpen ? DRAWER_W : 0) - 2 * EDGE), h: Math.max(0, h - top - BOTTOM_H) };
   W.tiles = [];
   if (gridOn) {
     const members = mine.filter((t) => g.tabIds.includes(t.id));
     const rects = gridRects(members.length, area);
-    for (const t of mine) if (!g.tabIds.includes(t.id) && t.view) { restoreZoom(t); t.view.setVisible(false); }
+    for (const t of mine) if (!g.tabIds.includes(t.id) && t.view) { t.fit = 1; applyZoom(t); t.view.setVisible(false); }
     members.forEach((t, i) => {
       const r = rects[i];
       W.tiles.push({ tabId: t.id, ...r });
@@ -579,13 +617,14 @@ function layout(W) {
       t.view.setBounds({ x: r.x + TILE_PAD, y: r.y + TILE_HEAD, width, height: Math.max(0, r.h - TILE_HEAD - TILE_PAD) });
       // Sekme sürüklenirken sayfalar çekilir, altta "gruba bırak" alanı görünür
       t.view.setVisible(!tabDragging);
-      applyGridZoom(t, width);
+      t.fit = Math.max(0.33, Math.min(1, width / 1280));
+      applyZoom(t);
     });
   } else {
     for (const t of mine) {
       if (!t.view) continue;
-      restoreZoom(t);
-      t.view.setBounds({ x: area.x, y: TOP_H, width: area.w, height: area.h });
+      t.fit = 1; applyZoom(t);
+      t.view.setBounds({ x: area.x, y: top, width: area.w, height: area.h });
       t.view.setVisible(t.id === W.activeTabId && !W.pickerOpen);
     }
   }
@@ -602,7 +641,7 @@ function onScreen(b) {
 }
 
 function createWindow({ id = uid(), bounds = null, maximized = false, groups = [], gridGroupId = null } = {}) {
-  const W = { id, win: null, activeTabId: null, drawerOpen: false, pickerOpen: false, pickerUrl: null, pickerGroupId: null, groups, gridGroupId, tiles: [] };
+  const W = { id, win: null, activeTabId: null, drawerOpen: false, pickerOpen: false, pickerUrl: null, pickerGroupId: null, groups, gridGroupId, tiles: [], benches: [], benchId: null };
   const opts = {
     width: 1360, height: 880, minWidth: 760, minHeight: 500,
     title: 'SureBrowser',
@@ -636,6 +675,7 @@ function destroyTab(t) {
   if (i !== -1) tabs.splice(i, 1);
   if (t.view && !t.view.webContents.isDestroyed()) t.view.webContents.close();
   if (pwPrompt && pwPrompt.tabId === t.id) pwPrompt = null;
+  dropPermsForTab(t.id, null);
 }
 
 function onWindowClose(W) {
@@ -712,7 +752,9 @@ function createView(tab) {
   };
   wc.on('did-start-loading', () => { tab.loading = true; tab.error = null; pushState(); });
   wc.on('did-stop-loading', () => { tab.loading = false; nav(); });
-  wc.on('did-navigate', () => { nav(); const w = winOf(tab); if (w && w.gridGroupId) layout(w); });
+  wc.on('did-navigate', () => { nav(); applyZoom(tab); dropPermsForTab(tab.id, originOf(wc.getURL())); });
+  // Ctrl/⌘ + tekerlek
+  wc.on('zoom-changed', (_e, dir) => stepZoom(tab, dir === 'in' ? 1 : -1));
   wc.on('did-navigate-in-page', nav);
   wc.on('page-title-updated', (_e, title) => { tab.title = title; pushState(); });
   wc.on('page-favicon-updated', (_e, icons) => { tab.favicon = icons[0] || null; pushState(); });
@@ -759,22 +801,25 @@ function placeTab(tab, W, toIndex, after) {
   else tabs.splice(tabs.indexOf(list[Math.max(0, toIndex)]), 0, tab);
 }
 
-async function openTab({ winId = null, slot = null, url = null, activate = true, id = null, history = null, title = null, after = null, groupId = null } = {}) {
+async function openTab({ winId = null, slot = null, url = null, activate = true, id = null, history = null, title = null, after = null, groupId = null, zoom = 1 } = {}) {
   const W = wins.get(winId) || focusedW();
   if (!W) return null;
   const tab = {
     id: id || uid(), winId: W.id, slot, proxyId: null, view: null, title: title || (slot ? slotLabel(slot) : 'Proxysiz'), url: url || 'about:blank',
     favicon: null, loading: false, connecting: !!slot, blocked: false, canGoBack: false, canGoForward: false, error: null, exitIp: '',
-    history, loadedOnce: false, openerId: after ? after.id : null,
+    history, loadedOnce: false, openerId: after ? after.id : null, zoom: zoom || 1, fit: 1,
   };
   placeTab(tab, W, null, after);
-  // Gruplu sekmeden açılan sekme, yer varsa aynı gruba girer
-  const targetGroup = groupId ? groupById(W, groupId) : (after ? groupOfTab(W, after.id) : null);
-  if (targetGroup && targetGroup.tabIds.length < GROUP_MAX) { targetGroup.tabIds.push(tab.id); compactGroup(W, targetGroup); }
+  // Gruplu sekmeden açılan sekme, yer varsa aynı gruba girer; "new": bu sekmeyle yeni grup açılır
+  let targetGroup = null;
+  if (groupId === 'new') { targetGroup = createGroup(W, [tab.id]); groupId = targetGroup && targetGroup.id; } else {
+    targetGroup = groupId ? groupById(W, groupId) : (after ? groupOfTab(W, after.id) : null);
+    if (targetGroup && targetGroup.tabIds.length < GROUP_MAX) { targetGroup.tabIds.push(tab.id); compactGroup(W, targetGroup); }
+  }
   if (activate) {
     W.activeTabId = tab.id; W.pickerOpen = false;
     if (W.gridGroupId && !(targetGroup && targetGroup.id === W.gridGroupId && targetGroup.tabIds.includes(tab.id))) W.gridGroupId = null;
-    if (groupId && targetGroup && targetGroup.tabIds.includes(tab.id)) W.gridGroupId = targetGroup.id;
+    if (groupId && targetGroup && targetGroup.tabIds.includes(tab.id)) { W.gridGroupId = targetGroup.id; W.benchId = (benchOfGroup(W, targetGroup.id) || {}).id || null; }
   }
   createView(tab);
   layout(W);
@@ -798,7 +843,7 @@ async function openTab({ winId = null, slot = null, url = null, activate = true,
   return tab;
 }
 
-function activateTab(id, { single = false } = {}) {
+function activateTab(id, { single = false, focus = true } = {}) {
   const t = tabs.find((x) => x.id === id);
   if (!t) return;
   const W = winOf(t);
@@ -807,8 +852,11 @@ function activateTab(id, { single = false } = {}) {
   if (single) W.gridGroupId = null;
   if (!groupOfTab(W, id)) W.lastLooseTabId = id;
   else if (W.gridGroupId) { const g = groupById(W, W.gridGroupId); if (!g || !g.tabIds.includes(id)) W.gridGroupId = null; }
+  const gg = groupOfTab(W, id);
+  if (gg) W.benchId = (benchOfGroup(W, gg.id) || {}).id || null;
   layout(W);
-  if (t.view && t.url !== 'about:blank') t.view.webContents.focus();
+  // Izgara kutusunun adres çubuğuna tıklanınca odak sayfaya kaçmasın (Windows'ta yazılamıyordu)
+  if (focus && t.view && t.url !== 'about:blank') t.view.webContents.focus();
   saveStore();
 }
 
@@ -839,7 +887,6 @@ function moveTabToWindow(tab, W2, toIndex) {
   const W1 = winOf(tab);
   if (!W1 || !W2 || W2.win.isDestroyed()) return;
   if (W1 === W2) { placeTab(tab, W2, toIndex); layout(W2); saveStore(); return; }
-  restoreZoom(tab);
   dropFromGroups(W1, tab.id);
   if (tab.view) { W1.win.contentView.removeChildView(tab.view); W2.win.contentView.addChildView(tab.view); }
   tab.winId = W2.id;
@@ -883,6 +930,7 @@ function openPicker(W, url = null, groupId = null) {
   W.pickerUrl = url;
   W.pickerGroupId = groupId;
   W.pickerOpen = true;
+  if (!activeCountries().length) W.drawerOpen = true; // havuzda IP yoksa IP havuzu da açılır
   layout(W);
   W.win.webContents.focus();
 }
@@ -904,8 +952,9 @@ function toggleGrid(W) {
   if (!W) return;
   if (W.gridGroupId) { W.gridGroupId = null; layout(W); saveStore(); return; }
   const g = groupOfTab(W, W.activeTabId);
-  if (g) showGroup(W, g.id);
-  else W.win.webContents.send('select-mode'); // gruplanacak sekmeleri seçtir
+  if (g) { showGroup(W, g.id); return; }
+  // Etkin sekme grupsuzsa onunla yeni grup açılır; yanına + ile yeni sekme eklenir
+  if (W.activeTabId) { const ng = createGroup(W, [W.activeTabId]); if (ng) showGroup(W, ng.id); } else openPicker(W, null, 'new');
 }
 
 /* ---------- Gruplar (yan yana görünüm, en fazla 6 sekme) ---------- */
@@ -919,6 +968,50 @@ function dropFromGroups(W, tabId) {
   for (const g of W.groups) g.tabIds = g.tabIds.filter((x) => x !== tabId);
   W.groups = W.groups.filter((g) => g.tabIds.length);
   if (W.gridGroupId && !groupById(W, W.gridGroupId)) W.gridGroupId = null;
+  pruneBenches(W);
+}
+
+/* ---------- Tezgahlar: grupları bir arada tutan üst katman ---------- */
+
+const benchById = (W, id) => W.benches.find((b) => b.id === id);
+const benchOfGroup = (W, gid) => W.benches.find((b) => b.groupIds.includes(gid));
+function pruneBenches(W) {
+  for (const b of W.benches) b.groupIds = b.groupIds.filter((gid) => groupById(W, gid));
+  if (W.benchId && !benchById(W, W.benchId)) W.benchId = null;
+}
+function nextBenchName(W) {
+  const used = new Set(W.benches.map((b) => b.name));
+  for (let i = 1; ; i++) if (!used.has(`Tezgah ${i}`)) return `Tezgah ${i}`;
+}
+function putGroupInBench(W, gid, benchId) {
+  for (const b of W.benches) b.groupIds = b.groupIds.filter((x) => x !== gid);
+  const b = benchId && benchById(W, benchId);
+  if (b) b.groupIds.push(gid);
+}
+// Tezgaha geç: içindeki ilk grubu yan yana göster; boşsa grupsuz sekmelere dön
+function selectBench(W, benchId) {
+  const b = benchId ? benchById(W, benchId) : null;
+  W.benchId = b ? b.id : null;
+  const groups = W.groups.filter((g) => (b ? b.groupIds.includes(g.id) : !benchOfGroup(W, g.id)));
+  const cur = currentGroupOf(W);
+  if (cur && groups.includes(cur)) { showGroup(W, cur.id); return; }
+  if (groups.length) { showGroup(W, groups[0].id); return; }
+  W.gridGroupId = null;
+  const loose = tabsOf(W).filter((t) => !groupOfTab(W, t.id));
+  if (loose.length) W.activeTabId = (loose.find((t) => t.id === W.lastLooseTabId) || loose[loose.length - 1]).id;
+  layout(W); saveStore();
+}
+function benchMenu(W, id) {
+  const b = benchById(W, id);
+  if (!b) return;
+  const tabIds = W.groups.filter((g) => b.groupIds.includes(g.id)).flatMap((g) => g.tabIds);
+  Menu.buildFromTemplate([
+    { label: 'Yeniden adlandır…', click: () => W.win.webContents.send('bench-rename', b.id) },
+    { label: 'Bu tezgahta yeni grup…', click: () => { W.benchId = b.id; openPicker(W, null, 'new'); } },
+    { type: 'separator' },
+    { label: 'Tezgahı kaldır (gruplar kalır)', click: () => { W.benches = W.benches.filter((x) => x !== b); if (W.benchId === b.id) W.benchId = null; layout(W); saveStore(); } },
+    { label: 'Tezgahtaki tüm sekmeleri kapat', enabled: tabIds.length > 0, click: () => tabIds.forEach(closeTab) },
+  ]).popup({ window: W.win });
 }
 
 // Grup sekmeleri sekme çubuğunda yan yana dursun
@@ -943,6 +1036,7 @@ function createGroup(W, tabIds) {
   const g = { id: uid(), name: nextGroupName(W), tabIds: ids };
   W.groups.push(g);
   compactGroup(W, g);
+  if (W.benchId) putGroupInBench(W, g.id, W.benchId); // bulunulan tezgaha girer
   return g;
 }
 
@@ -990,6 +1084,7 @@ function showGroup(W, groupId) {
   if (!g) return;
   W.gridGroupId = g.id;
   W.pickerOpen = false;
+  W.benchId = (benchOfGroup(W, g.id) || {}).id || null;
   if (!g.tabIds.includes(W.activeTabId)) W.activeTabId = g.tabIds[0];
   layout(W); saveStore();
 }
@@ -1068,7 +1163,7 @@ function dotIcon(hex) {
 function identityMenu(onPick) {
   const items = activeCountries().map((c) => ({
     label: `${c.name} (${c.ok} IP)`,
-    submenu: COLORS.map((col) => {
+    submenu: palette().map((col) => {
       const key = slotKey(c.cc, col.key);
       const p = slotProxy(key);
       const n = tabsOnSlot(key).length;
@@ -1145,6 +1240,15 @@ function groupMenu(W, id) {
     { label: 'Yan yana göster', click: () => showGroup(W, g.id) },
     { label: 'Gruba sekme ekle…', enabled: g.tabIds.length < GROUP_MAX, click: () => { showGroup(W, g.id); openPicker(W, null, g.id); } },
     { label: 'Yeniden adlandır…', click: () => W.win.webContents.send('group-rename', g.id) },
+    {
+      label: 'Tezgaha taşı',
+      submenu: [
+        { label: 'Tezgahsız', type: 'radio', checked: !benchOfGroup(W, g.id), click: () => { putGroupInBench(W, g.id, null); if (currentGroupOf(W) === g) W.benchId = null; layout(W); saveStore(); } },
+        ...W.benches.map((b) => ({ label: b.name, type: 'radio', checked: b.groupIds.includes(g.id), click: () => { putGroupInBench(W, g.id, b.id); if (currentGroupOf(W) === g) W.benchId = b.id; layout(W); saveStore(); } })),
+        { type: 'separator' },
+        { label: 'Yeni tezgah…', click: () => { const b = { id: uid(), name: nextBenchName(W), groupIds: [] }; W.benches.push(b); putGroupInBench(W, g.id, b.id); W.benchId = b.id; showGroup(W, g.id); W.win.webContents.send('bench-rename', b.id); } },
+      ],
+    },
     { type: 'separator' },
     { label: 'Grubu çöz (sekmeler kalır)', click: () => { W.groups = W.groups.filter((x) => x !== g); if (W.gridGroupId === g.id) W.gridGroupId = null; layout(W); saveStore(); } },
     { label: 'Gruptaki sekmeleri kapat', click: () => g.tabIds.slice().forEach(closeTab) },
@@ -1173,6 +1277,135 @@ function pageContextMenu(tab, params) {
     { label: 'İncele', click: () => wc.inspectElement(params.x, params.y) },
   );
   Menu.buildFromTemplate(tpl).popup({ window: W.win });
+}
+
+// ☰ menüsü (Chrome gibi): yakınlaştırma, yeni sekme/pencere, yazdır, site izinleri…
+// Yakınlaştırma düğmelerinden sonra menü aynı yerde yeniden açılır; böylece art arda +/− yapılabilir.
+function appMenuPopup(W, t, x, y) {
+  const wc = t && t.view && !t.view.webContents.isDestroyed() ? t.view.webContents : null;
+  const again = () => setTimeout(() => appMenuPopup(W, t, x, y), 30);
+  const pct = Math.round((t && t.zoom ? t.zoom : 1) * 100);
+  let origin = null;
+  try { const u = new URL(t.url); if (/^https?:$/.test(u.protocol)) origin = u.origin; } catch { /* yok */ }
+  const ident = t ? identOf(t) : 'direct';
+  const saved = origin ? store.perms[`${ident}|${origin}`] || {} : {};
+  const permItems = Object.keys(saved).map((k) => ({
+    label: `${PERM_LABEL[k] || k}: ${saved[k] === 'allow' ? 'izin verildi' : 'engellendi'}`,
+    submenu: [
+      { label: 'İzin ver', type: 'radio', checked: saved[k] === 'allow', click: () => setPerm(ident, origin, k, 'allow') },
+      { label: 'Engelle', type: 'radio', checked: saved[k] === 'block', click: () => setPerm(ident, origin, k, 'block') },
+      { label: 'Sor (sıfırla)', click: () => setPerm(ident, origin, k, null) },
+    ],
+  }));
+  const tpl = [
+    { label: `Yakınlaştırma  %${pct}`, enabled: false },
+    { label: 'Uzaklaştır  −', accelerator: 'CmdOrCtrl+-', registerAccelerator: false, enabled: !!t && (t.zoom || 1) > ZOOM_STEPS[0], click: () => { stepZoom(t, -1); again(); } },
+    { label: 'Yakınlaştır  +', accelerator: 'CmdOrCtrl+=', registerAccelerator: false, enabled: !!t && (t.zoom || 1) < ZOOM_STEPS[ZOOM_STEPS.length - 1], click: () => { stepZoom(t, 1); again(); } },
+    { label: 'Gerçek boyut (%100)', accelerator: 'CmdOrCtrl+0', registerAccelerator: false, enabled: pct !== 100, click: () => stepZoom(t, 0) },
+    { type: 'separator' },
+    { label: 'Yeni sekme', accelerator: 'CmdOrCtrl+T', registerAccelerator: false, click: () => openPicker(W, null, t && groupOfTab(W, t.id) && groupOfTab(W, t.id).tabIds.length < GROUP_MAX ? groupOfTab(W, t.id).id : null) },
+    { label: 'Yeni pencere', accelerator: 'CmdOrCtrl+N', registerAccelerator: false, click: newWindow },
+    ...(t ? [{ label: 'Sekmeyi çoğalt', click: () => openTab({ winId: W.id, slot: t.slot, url: t.url, after: t }) }] : []),
+    { type: 'separator' },
+    ...(wc ? [
+      { label: 'Yazdır…', accelerator: 'CmdOrCtrl+P', registerAccelerator: false, click: () => wc.print({}) },
+      { label: 'Sayfayı yenile', click: () => wc.reload() },
+    ] : []),
+    ...(t && t.slot ? [{ label: 'Bu kimliğe yeni IP ver', click: () => nextIpForSlot(t.slot) }] : []),
+    { label: 'IP havuzu ve şifreler', click: () => setDrawer(W, true) },
+    ...(origin ? [{ label: `Site izinleri (${new URL(origin).host})`, submenu: permItems.length ? permItems : [{ label: 'Bu site henüz izin istemedi', enabled: false }] }] : []),
+    { type: 'separator' },
+    ...(wc ? [{ label: 'Geliştirici araçları', click: () => wc.toggleDevTools() }] : []),
+    { label: 'Güncellemeleri denetle…', click: () => updater.checkNow(W.win) },
+    { label: `SureBrowser ${app.getVersion()}`, enabled: false },
+  ];
+  const opts = { window: W.win };
+  if (Number.isFinite(x) && Number.isFinite(y)) { opts.x = Math.round(x); opts.y = Math.round(y); }
+  Menu.buildFromTemplate(tpl).popup(opts);
+}
+
+/* ---------------- Site izinleri (Chrome gibi sorulur, kimlik + site başına hatırlanır) ---------------- */
+
+// Bunlar sorulur; geri kalanlar (pano, tam ekran, indirme…) sormadan verilir
+const ASK_PERMS = new Set(['notifications', 'geolocation', 'media', 'midiSysex', 'idle-detection', 'window-management']);
+const PERM_LABEL = {
+  notifications: 'Bildirim göstermek', geolocation: 'Konumunuzu görmek', media: 'Kamera / mikrofon kullanmak',
+  'media:video': 'Kamerayı kullanmak', 'media:audio': 'Mikrofonu kullanmak', 'media:video+audio': 'Kamera ve mikrofonu kullanmak',
+  midiSysex: 'MIDI cihazlarını kontrol etmek', 'idle-detection': 'Cihazı ne zaman kullandığınızı görmek', 'window-management': 'Ekranlarınızı yönetmek',
+};
+const permQueue = [];   // { id, tabId, ident, origin, key, cbs: [] }
+function permKey(perm, details) {
+  if (perm !== 'media') return perm;
+  const m = (details && details.mediaTypes) || [];
+  return m.length ? 'media:' + [...m].sort().reverse().join('+') : 'media';
+}
+function permDecision(ident, origin, key) {
+  const o = store.perms[`${ident}|${origin}`] || {};
+  if (o[key]) return o[key];
+  // "kamera ve mikrofon" izni ayrı ayrı istenenleri de karşılar
+  if (key.startsWith('media:')) {
+    const parts = key.slice(6).split('+');
+    if (parts.every((p) => (o['media:' + p] || o['media:video+audio']) === 'allow')) return 'allow';
+    if (parts.some((p) => o['media:' + p] === 'block')) return 'block';
+  }
+  return null;
+}
+function setPerm(ident, origin, key, val) {
+  const k = `${ident}|${origin}`;
+  const o = store.perms[k] || (store.perms[k] = {});
+  if (val) o[key] = val; else delete o[key];
+  if (!Object.keys(o).length) delete store.perms[k];
+  saveStore(); pushState();
+}
+function originOf(u) { try { const x = new URL(u); return /^https?:$/.test(x.protocol) ? x.origin : null; } catch { return null; } }
+function onPermRequest(wc, perm, cb, details) {
+  if (!ASK_PERMS.has(perm)) { cb(true); return; }
+  const tab = tabByWc(wc);
+  const origin = originOf((details && details.requestingUrl) || wc.getURL());
+  if (!tab || !origin) { cb(false); return; }
+  const ident = identOf(tab);
+  const key = permKey(perm, details);
+  const d = permDecision(ident, origin, key);
+  if (d) { cb(d === 'allow'); return; }
+  const same = permQueue.find((q) => q.tabId === tab.id && q.origin === origin && q.key === key);
+  if (same) { same.cbs.push(cb); return; }
+  permQueue.push({ id: uid(), tabId: tab.id, ident, origin, key, cbs: [cb] });
+  pushState();
+  const W = winOf(tab);
+  if (W && !W.win.isFocused()) W.win.flashFrame(true);
+}
+function onPermCheck(wc, perm, requestingOrigin, details) {
+  if (!ASK_PERMS.has(perm)) return true;
+  const tab = wc && tabByWc(wc);
+  const origin = originOf(requestingOrigin) || (wc && originOf(wc.getURL()));
+  if (!tab || !origin) return false;
+  const key = perm === 'media' && details && details.mediaType ? 'media:' + details.mediaType : perm;
+  return permDecision(identOf(tab), origin, key) === 'allow';
+}
+function answerPerm(id, allow) {
+  const i = permQueue.findIndex((q) => q.id === id);
+  if (i === -1) return;
+  const q = permQueue.splice(i, 1)[0];
+  setPerm(q.ident, q.origin, q.key, allow ? 'allow' : 'block');
+  // Aynı kimlik ve sitenin aynı isteğini bekleyen diğer sekmeler de yanıtı alır
+  for (let j = permQueue.length - 1; j >= 0; j--) {
+    const o = permQueue[j];
+    if (o.ident === q.ident && o.origin === q.origin && o.key === q.key) { permQueue.splice(j, 1); o.cbs.forEach((cb) => cb(!!allow)); }
+  }
+  q.cbs.forEach((cb) => cb(!!allow));
+  pushState();
+}
+function dropPermsForTab(tabId, keepOrigin) {
+  for (let j = permQueue.length - 1; j >= 0; j--) {
+    const q = permQueue[j];
+    if (q.tabId === tabId && q.origin !== keepOrigin) { permQueue.splice(j, 1); q.cbs.forEach((cb) => cb(false)); }
+  }
+}
+function permPromptFor(W) {
+  const mine = new Set(tabsOf(W).map((t) => t.id));
+  const q = permQueue.find((x) => x.tabId === W.activeTabId) || permQueue.find((x) => mine.has(x.tabId));
+  if (!q) return null;
+  return { id: q.id, tabId: q.tabId, origin: q.origin, ident: q.ident, what: PERM_LABEL[q.key] || q.key, more: permQueue.filter((x) => mine.has(x.tabId)).length - 1 };
 }
 
 function withActive(fn) { const W = focusedW(); const t = W && activeTabOf(W); if (t && t.view) fn(t.view.webContents, t, W); }
@@ -1220,9 +1453,10 @@ function buildAppMenu() {
         { label: 'Sonraki sekme', accelerator: 'Ctrl+Tab', click: () => cycleTab(focusedW(), 1) },
         { label: 'Önceki sekme', accelerator: 'Ctrl+Shift+Tab', click: () => cycleTab(focusedW(), -1) },
         { type: 'separator' },
-        { label: 'Yakınlaştır', accelerator: 'CmdOrCtrl+=', click: () => withActive((wc) => wc.setZoomLevel(wc.getZoomLevel() + 0.5)) },
-        { label: 'Uzaklaştır', accelerator: 'CmdOrCtrl+-', click: () => withActive((wc) => wc.setZoomLevel(wc.getZoomLevel() - 0.5)) },
-        { label: 'Gerçek boyut', accelerator: 'CmdOrCtrl+0', click: () => withActive((wc) => wc.setZoomLevel(0)) },
+        { label: 'Yakınlaştır', accelerator: 'CmdOrCtrl+=', click: () => withActive((_wc, t) => stepZoom(t, 1)) },
+        { label: 'Yakınlaştır', accelerator: 'CmdOrCtrl+Plus', visible: false, click: () => withActive((_wc, t) => stepZoom(t, 1)) },
+        { label: 'Uzaklaştır', accelerator: 'CmdOrCtrl+-', click: () => withActive((_wc, t) => stepZoom(t, -1)) },
+        { label: 'Gerçek boyut', accelerator: 'CmdOrCtrl+0', click: () => withActive((_wc, t) => stepZoom(t, 0)) },
         { type: 'separator' },
         { label: 'Geliştirici araçları (sayfa)', accelerator: isMac ? 'Alt+Cmd+I' : 'F12', click: () => withActive((wc) => wc.toggleDevTools()) },
         { role: 'togglefullscreen', label: 'Tam ekran' },
@@ -1321,6 +1555,40 @@ function wire() {
   });
   ipcMain.on('group:rename', (e, { id, name }) => { const w = W(e); const g = w && groupById(w, id); if (g && String(name).trim()) { g.name = String(name).trim().slice(0, 30); pushState(); saveStore(); } });
   ipcMain.on('group:menu', (e, id) => { const w = W(e); if (w) groupMenu(w, id); });
+  ipcMain.on('bench:create', (e) => {
+    const w = W(e); if (!w) return;
+    const b = { id: uid(), name: nextBenchName(w), groupIds: [] };
+    w.benches.push(b);
+    selectBench(w, b.id);
+    w.win.webContents.send('bench-rename', b.id);
+  });
+  ipcMain.on('bench:select', (e, id) => { const w = W(e); if (w) selectBench(w, id || null); });
+  ipcMain.on('bench:rename', (e, { id, name }) => { const w = W(e); const b = w && benchById(w, id); if (b && String(name).trim()) { b.name = String(name).trim().slice(0, 30); pushState(); saveStore(); } });
+  ipcMain.on('bench:menu', (e, id) => { const w = W(e); if (w) benchMenu(w, id); });
+  // Grup etiketi tezgaha bırakıldı (benchId null: tezgahsız)
+  ipcMain.on('bench:addGroup', (e, { benchId, groupId }) => {
+    const w = W(e); if (!w) return;
+    const src = liveWins().find((x) => groupById(x, groupId));
+    if (!src) return;
+    if (src !== w) { w.benchId = benchId || null; moveGroupToWindow(src, groupById(src, groupId), w); }
+    const g = groupById(w, groupId) || w.groups[w.groups.length - 1];
+    if (!g) return;
+    putGroupInBench(w, g.id, benchId || null);
+    if (currentGroupOf(w) === g) w.benchId = benchId || null;
+    layout(w); saveStore();
+  });
+  ipcMain.on('tab:zoom', (_e, { id, dir }) => stepZoom(tabs.find((t) => t.id === id), dir));
+  ipcMain.on('tab:pageMenu', (e, { id, x, y }) => { const w = W(e); const t = tabs.find((q) => q.id === id) || (w && activeTabOf(w)); if (w) appMenuPopup(w, t, x, y); });
+  ipcMain.on('perm:answer', (_e, { id, allow }) => answerPerm(id, allow));
+  // Sayfa yüklenirken: bu kimlik + site için henüz karar verilmemiş izinler
+  ipcMain.on('perm:undecided', (e, origin) => {
+    const tab = tabByWc(e.sender);
+    const o = originOf(origin);
+    if (!tab || !o) { e.returnValue = []; return; }
+    const ident = identOf(tab);
+    const keys = { notifications: 'notifications', geolocation: 'geolocation', camera: 'media:video', microphone: 'media:audio' };
+    e.returnValue = Object.keys(keys).filter((n) => !permDecision(ident, o, keys[n]));
+  });
   ipcMain.on('tab:close', (_e, id) => closeTab(id));
   ipcMain.on('tab:activate', (_e, id, opts) => activateTab(id, opts || {}));
   ipcMain.on('tab:menu', (_e, id) => tabContextMenu(id));
@@ -1418,7 +1686,12 @@ function wire() {
   });
   ipcMain.on('proxy:test', (_e, id) => { const p = getProxy(id); if (p) checkOne(p).then(rebalance); });
   ipcMain.on('proxy:testAll', () => { checkPool(store.proxies).then(healthTick); });
-  ipcMain.on('settings:set', (_e, patch) => { Object.assign(store.settings, patch); saveStore(); pushState(); });
+  ipcMain.on('settings:set', (_e, patch) => {
+    if ('perCountry' in patch) patch.perCountry = Math.max(1, Math.min(200, Math.round(Number(patch.perCountry)) || DEFAULT_PER_COUNTRY));
+    const grew = 'perCountry' in patch && patch.perCountry !== store.settings.perCountry;
+    Object.assign(store.settings, patch); saveStore(); pushState();
+    if (grew) rebalance();
+  });
   ipcMain.on('ui:drawer', (e, open) => setDrawer(W(e), !!open));
   ipcMain.on('notice:clear', () => { notice = null; pushState(); });
   wirePasswords();
@@ -1435,12 +1708,14 @@ async function restoreWindow(sw) {
   for (const t of sw.tabs || []) {
     if (t.slot && !colorOf(parseSlot(t.slot).color)) continue;
     if (t.slot) hasMemory.add(t.slot);
-    opens.push(openTab({ winId: W.id, slot: t.slot || null, url: t.url, title: t.title, id: t.id, history: t.history, activate: false }));
+    opens.push(openTab({ winId: W.id, slot: t.slot || null, url: t.url, title: t.title, id: t.id, history: t.history, activate: false, zoom: t.zoom || 1 }));
   }
   await Promise.all(opens);
   const ids = new Set(tabsOf(W).map((t) => t.id));
   W.groups = savedGroups.map((g) => ({ id: g.id, name: g.name, tabIds: (g.tabIds || []).filter((x) => ids.has(x)).slice(0, GROUP_MAX) })).filter((g) => g.tabIds.length);
   W.gridGroupId = W.groups.some((g) => g.id === savedGrid) ? savedGrid : null;
+  W.benches = (sw.benches || []).map((b) => ({ id: b.id, name: b.name, groupIds: (b.groupIds || []).filter((gid) => W.groups.some((g) => g.id === gid)) }));
+  W.benchId = W.benches.some((b) => b.id === sw.benchId) ? sw.benchId : null;
   const list = tabsOf(W);
   if (list.length) activateTab(list.find((t) => t.id === sw.activeTabId) ? sw.activeTabId : list[0].id);
   else openPicker(W);

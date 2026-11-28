@@ -53,4 +53,13 @@ contextBridge.exposeInMainWorld('pt', {
   pwReveal: (id) => ipcRenderer.invoke('pw:reveal', id),
   pwDelete: (id) => send('pw:delete', id),
   pwUnnever: (origin) => send('pw:unnever', origin),
+  createBench: () => send('bench:create'),
+  selectBench: (id) => send('bench:select', id || null),
+  renameBench: (id, name) => send('bench:rename', { id, name }),
+  benchMenu: (id) => send('bench:menu', id),
+  benchAddGroup: (benchId, groupId) => send('bench:addGroup', { benchId: benchId || null, groupId }),
+  onBenchRename: (fn) => ipcRenderer.on('bench-rename', (_e, id) => fn(id)),
+  zoomTab: (id, dir) => send('tab:zoom', { id, dir }),
+  pageMenu: (id, x, y) => send('tab:pageMenu', { id, x, y }),
+  permAnswer: (id, allow) => send('perm:answer', { id, allow: !!allow }),
 });

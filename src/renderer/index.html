@@ -8,9 +8,14 @@
 </head>
 <body>
   <header class="chrome">
-    <div class="grouprow" id="grouprow">
-      <div class="groups" id="groups" aria-label="Gruplar"></div>
+    <div class="benchrow" id="benchrow">
+      <span class="row-cap">Tezgah</span>
+      <div class="benches" id="benches" aria-label="Tezgahlar"></div>
       <div class="win-title" id="winTitle"></div>
+    </div>
+    <div class="grouprow" id="grouprow">
+      <span class="row-cap">Grup</span>
+      <div class="groups" id="groups" aria-label="Gruplar"></div>
     </div>
     <div class="tabbar" id="tabbar">
       <span class="tabrow-label" id="tabrowLabel"></span>
@@ -19,6 +24,8 @@
         <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>
       </button>
       <div class="drag-space"></div>
+      <!-- Izgarada üst adres çubuğu gizlenir; düğmeler buraya taşınır -->
+      <div class="tab-tools" id="tabTools"></div>
     </div>
 
     <nav class="navbar">
@@ -39,8 +46,10 @@
         <svg viewBox="0 0 16 16" class="lock"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>
         <input id="address" spellcheck="false" placeholder="Adres yazın veya arayın" aria-label="Adres">
         <span class="load-error" id="loadError" hidden></span>
+        <button type="button" class="zoom-badge" id="zoomBadge" hidden title="Yakınlaştırma: tıklayınca %100"></button>
       </form>
 
+      <div class="tools" id="tools">
       <button class="icon-btn" id="gridBtn" aria-label="Tüm sekmeleri yan yana göster" aria-pressed="false">
         <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="5" height="4.5" rx="1"/><rect x="9" y="2.5" width="5" height="4.5" rx="1"/><rect x="2" y="9" width="5" height="4.5" rx="1"/><rect x="9" y="9" width="5" height="4.5" rx="1"/></svg>
       </button>
@@ -49,7 +58,11 @@
       </button>
       <button class="btn" id="nextIpBtn" title="Bu kimliğe aynı ülkeden başka bir IP ver. Oturum korunur.">Yeni IP</button>
       <button class="icon-btn" id="drawerBtn" title="IP havuzu ve şifreler (Ctrl/⌘+Shift+P)" aria-label="IP havuzu ve şifreler">
-        <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg>
+        <svg viewBox="0 0 16 16"><ellipse cx="8" cy="4" rx="5" ry="1.8"/><path d="M3 4v8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4M3 8c0 1 2.2 1.8 5 1.8s5-.8 5-1.8"/></svg>
+      </button>
+      </div>
+      <button class="icon-btn" id="menuBtn" title="Menü: yakınlaştırma, yazdır, site izinleri" aria-label="Menü">
+        <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
       </button>
     </nav>
   </header>
@@ -64,7 +77,7 @@
     <div class="picker-inner">
       <div class="picker-head">
         <h1>Hangi ülkeden, hangi renkten IP?</h1>
-        <p>Her ülkenin 10 rengi var; her renk ayrı bir kimlik ve kendi IP'si. Çerezleri, girişleri ve şifreleri o kimlikte saklanır. Açık bir kimliği seçerseniz aynı IP ve oturumla bir sekme daha açılır.</p>
+        <p><span id="pickerCount">Her ülkenin 10 rengi var</span>; her renk ayrı bir kimlik ve kendi IP'si. Çerezleri, girişleri ve şifreleri o kimlikte saklanır. Açık bir kimliği seçerseniz aynı IP ve oturumla bir sekme daha açılır.</p>
         <div class="country-jump" id="countryJump"></div>
       </div>
       <div id="countryLists"></div>
@@ -88,6 +101,12 @@
       <button class="btn small primary" data-a="save">Kaydet</button>
       <button class="btn small ghost" data-a="no">Şimdi değil</button>
       <button class="btn small ghost" data-a="never">Bu sitede asla</button>
+    </div>
+    <div class="perm-prompt" id="permPrompt" hidden>
+      <svg viewBox="0 0 16 16"><path d="M8 2.5a3.5 3.5 0 0 0-3.5 3.5c0 3-1.5 4.5-1.5 4.5h10S11.5 9 11.5 6A3.5 3.5 0 0 0 8 2.5zM6.5 12.5a1.5 1.5 0 0 0 3 0"/></svg>
+      <span class="perm-text"></span>
+      <button class="btn small primary" data-a="allow">İzin ver</button>
+      <button class="btn small ghost" data-a="block">Engelle</button>
     </div>
     <div class="select-bar" id="selectBar" hidden>
       <span class="sel-text"></span>
@@ -150,7 +169,8 @@ Instagram hesabı | http://5.6.7.8:3128"></textarea>
     </div>
 
     <div class="drawer-body" data-panel="ids" hidden>
-      <p class="hint top">Her ülkenin 10 kimliği. IP çökerse aynı ülkeden yenisi gelir; çerezler ve girişler kimlikte kalır.</p>
+      <div class="row-field top-field"><span>Ülke başına kimlik sayısı</span><input type="number" id="perCountry2" class="num-input" min="1" max="200" step="1"></div>
+      <p class="hint top" id="idsHint">Her ülkenin 10 kimliği. IP çökerse aynı ülkeden yenisi gelir; çerezler ve girişler kimlikte kalır.</p>
       <div id="identityGroups"></div>
     </div>
 
@@ -159,6 +179,9 @@ Instagram hesabı | http://5.6.7.8:3128"></textarea>
         <h2 class="sec">Ayarlar</h2>
         <label class="check"><input type="checkbox" id="optSave"> Giriş yapınca şifreyi kaydetmeyi öner</label>
         <label class="check"><input type="checkbox" id="optFill"> Kayıtlı şifreleri otomatik doldur</label>
+        <label class="row-field"><span>Ülke başına kimlik (aynı anda açık IP)</span>
+          <input type="number" id="perCountry" class="num-input" min="1" max="200" step="1">
+        </label>
         <label class="row-field"><span>Arama motoru</span>
           <select id="searchSel"><option value="duckduckgo">DuckDuckGo</option><option value="google">Google</option></select>
         </label>
