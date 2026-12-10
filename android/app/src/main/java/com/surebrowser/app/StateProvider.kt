@@ -41,15 +41,30 @@ class StateProvider : ContentProvider() {
 
     private val serial = Executors.newSingleThreadExecutor()
     private val checkers = Executors.newFixedThreadPool(20)
-    private val poolRunners = Executors.newFixedThreadPool(20) // checkOne'ı bekleyenler ayrı havuzda: kilitlenme olmasın
+    private val poolRunners = Executors.newFixedThreadPool(10) // checkOne'ı bekleyenler ayrı havuzda: kilitlenme olmasın
+    private val writer = Executors.newSingleThreadScheduledExecutor()
+    private val notifier = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var saveQueued = false
+    @Volatile private var notifyQueued = false
+    private val recheckAt = mutableMapOf<String, Long>()   // ülke → son "çökenleri yeniden dene" zamanı
     private val checking = mutableMapOf<String, Future<CheckResult>>()
     private val reserved = mutableSetOf<String>()
 
     override fun onCreate(): Boolean {
         file = File(context!!.filesDir, "state.json")
         load()
-        // Havuz arada bir tazelenir (uygulama açıkken)
-        Executors.newSingleThreadScheduledExecutor().scheduleWithFixedDelay({ runCatching { checkPool(synchronized(lock) { proxies.filter { it.status != "dead" } }); rebalance() } }, 20, 20 * 60, TimeUnit.SECONDS)
+        rebalance()
+        // Havuz arada bir tazelenir. Açılışta hepsini birden denemez: yalnızca bir süredir denenmemişleri
+        // (çöktü görünenler de dahil; geri gelmiş olabilirler) yavaşça dener.
+        Executors.newSingleThreadScheduledExecutor().scheduleWithFixedDelay({
+            runCatching {
+                val now = System.currentTimeMillis()
+                val due = synchronized(lock) {
+                    proxies.filter { p -> if (p.status == "dead") now - p.checkedAt > 30 * 60_000L else now - p.checkedAt > 15 * 60_000L }
+                }
+                if (due.isNotEmpty() && ProxyChecker.deviceOnline(context!!)) { checkPool(due, retry = true); rebalance() }
+            }
+        }, 90, 10 * 60, TimeUnit.SECONDS)
         return true
     }
 
@@ -67,7 +82,14 @@ class StateProvider : ContentProvider() {
         o.optJSONObject("settings")?.let { settings = it }
     }
 
-    private fun save() = synchronized(lock) {
+    /** Diske yazma arka planda ve toplu: her denetimde dosyayı yeniden yazmak ekranı yavaşlatıyordu. */
+    private fun save() {
+        if (saveQueued) return
+        saveQueued = true
+        writer.schedule({ saveQueued = false; runCatching { saveNow() } }, 400, TimeUnit.MILLISECONDS)
+    }
+
+    private fun saveNow() = synchronized(lock) {
         val o = JSONObject()
         o.put("proxies", JSONArray(proxies.map { it.toJson(true, Crypto::enc) }))
         o.put("slots", JSONObject(slots as Map<*, *>))
@@ -80,36 +102,70 @@ class StateProvider : ContentProvider() {
 
     private fun changed(vararg idents: String) {
         val cr = context!!.contentResolver
-        cr.notifyChange(STATE_URI, null)
         idents.forEach { cr.notifyChange(identUri(it), null) }
+        // Ana ekran haberleri toplanır: 50 IP denenirken ekran 100 kez yeniden çizilmesin
+        if (notifyQueued) return
+        notifyQueued = true
+        notifier.postDelayed({ notifyQueued = false; cr.notifyChange(STATE_URI, null) }, 400)
     }
 
     /* ---------- Sağlık kontrolü ---------- */
 
     private fun getProxy(id: String?) = proxies.firstOrNull { it.id == id }
 
-    private fun checkOne(p: SbProxy, retry: Boolean = true): CheckResult {
+    /**
+     * Proxy'yi dener. Durum yalnızca sonuç gelince değişir (denenirken ülke listeden kaybolmasın).
+     * Çalışan bir IP, tek seferlik hatada "çöktü" sayılmaz: art arda 2 başarısız denetim gerekir.
+     * Telefonun kendi interneti yoksa sonuç hiç sayılmaz.
+     * definitive: tarayıcı bu IP'yle gerçekten bağlanamadı; tek başarısız denetim yeterli.
+     */
+    private fun checkOne(p: SbProxy, retry: Boolean = true, definitive: Boolean = false): CheckResult {
         val f = synchronized(lock) {
             checking[p.id] ?: checkers.submit<CheckResult> {
-                var r = ProxyChecker.check(p)
-                if (!r.ok && retry) { Thread.sleep(1500); r = ProxyChecker.check(p) }
+                var r = runCatching { ProxyChecker.check(p) }.getOrElse { CheckResult(false, err = it.message ?: "hata") }
+                if (!r.ok && retry) { Thread.sleep(2000); r = runCatching { ProxyChecker.check(p) }.getOrElse { CheckResult(false, err = it.message ?: "hata") } }
+                val online = r.ok || ProxyChecker.deviceOnline(context!!)
+                var becameOk = false
                 synchronized(lock) {
-                    p.checkedAt = System.currentTimeMillis(); p.ms = r.ms
-                    if (r.ok) { p.status = "ok"; p.exitIp = r.ip; p.err = ""; if (r.cc.isNotEmpty()) { p.cc = r.cc.uppercase(); p.country = r.country; p.city = r.city } }
-                    else { p.status = "dead"; p.err = r.err }
+                    p.busy = false
                     checking.remove(p.id)
+                    if (r.ok) {
+                        if (p.status != "ok" || p.exitIp != r.ip) becameOk = true
+                        p.checkedAt = System.currentTimeMillis(); p.ms = r.ms
+                        p.status = "ok"; p.fails = 0; p.exitIp = r.ip; p.err = ""
+                        if (r.cc.isNotEmpty()) { p.cc = r.cc.uppercase(); p.country = r.country; p.city = r.city }
+                    } else if (!online) {
+                        p.err = "Telefonda internet yok, sonra tekrar denenecek"
+                    } else {
+                        p.checkedAt = System.currentTimeMillis(); p.ms = r.ms
+                        p.fails++; p.err = r.err
+                        p.status = if (p.status == "ok" && p.fails < 2 && !definitive) "ok" else "dead"
+                    }
                 }
                 save(); changed()
+                if (becameOk) rebalance() // yeni çalışan IP boş renge hemen verilsin (tüm havuzun bitmesi beklenmez)
                 r
-            }.also { checking[p.id] = it; p.status = "checking" }
+            }.also { checking[p.id] = it; p.busy = true }
         }
         changed()
-        return f.get()
+        return runCatching { f.get(70, TimeUnit.SECONDS) }.getOrElse { CheckResult(false, err = "zaman aşımı") }
     }
 
-    private fun checkPool(list: List<SbProxy>) {
-        val fs = list.map { p -> poolRunners.submit { runCatching { checkOne(p, retry = false) } } }
+    private fun checkPool(list: List<SbProxy>, retry: Boolean = false) {
+        val fs = list.map { p -> poolRunners.submit { runCatching { checkOne(p, retry = retry) } } }
         fs.forEach { runCatching { it.get() } }
+    }
+
+    /** Bir ülkede boş renk kaldıysa, o ülkenin "çöktü" görünen IP'lerini arada bir yeniden dener. */
+    private fun recheckDeadOf(cc: String) {
+        val now = System.currentTimeMillis()
+        val list = synchronized(lock) {
+            if (now - (recheckAt[cc] ?: 0L) < 5 * 60_000L) return
+            recheckAt[cc] = now
+            proxies.filter { it.status == "dead" && it.ccOrUnknown == cc && now - it.checkedAt > 5 * 60_000L }.take(30)
+        }
+        if (list.isEmpty()) return
+        Thread { if (ProxyChecker.deviceOnline(context!!)) { checkPool(list, retry = true); rebalance() } }.start()
     }
 
     /* ---------- Yuvalar ---------- */
@@ -132,7 +188,7 @@ class StateProvider : ContentProvider() {
     private fun fillSlot(key: String, verify: Boolean): SbProxy? {
         val skip = mutableSetOf<String>()
         repeat(40) {
-            val c = candidates(key).firstOrNull { it.id !in skip } ?: run { synchronized(lock) { slots.remove(key) }; return null }
+            val c = candidates(key).firstOrNull { it.id !in skip } ?: run { synchronized(lock) { slots.remove(key) }; recheckDeadOf(slotCc(key)); return null }
             skip += c.id
             synchronized(lock) { reserved += c.id }
             try {
@@ -157,9 +213,9 @@ class StateProvider : ContentProvider() {
     }
 
     /** Açık kimliğin IP'sini doğrular; bozuksa aynı ülkeden yenisini verir. */
-    private fun ensure(key: String, force: Boolean): SbProxy? {
+    private fun ensure(key: String, force: Boolean, definitive: Boolean = false): SbProxy? {
         var p = synchronized(lock) { getProxy(slots[key]) }
-        if (p != null && p.status != "dead" && (force || System.currentTimeMillis() - p.checkedAt > FRESH_MS)) checkOne(p)
+        if (p != null && p.status != "dead" && (force || System.currentTimeMillis() - p.checkedAt > FRESH_MS)) checkOne(p, definitive = definitive)
         p = synchronized(lock) { getProxy(slots[key]) }
         if (!isBad(key, p, true)) return p
         synchronized(lock) { slots.remove(key) }
@@ -177,8 +233,12 @@ class StateProvider : ContentProvider() {
             .sortedWith(compareBy<JSONObject>({ if (it.getString("cc") == "TR") 0 else 1 }, { if (it.getString("cc") == UNKNOWN_CC) 1 else 0 }, { -it.getInt("ok") }, { it.getString("name") }))
     }
 
+    @Volatile private var rebalanceQueued = false
     private fun rebalance() {
+        if (rebalanceQueued) return   // sırada bekleyen varsa yenisi gerekmez
+        rebalanceQueued = true
         serial.submit {
+            rebalanceQueued = false
             val keys = activeCountries().flatMap { c -> COLORS.map { slotKey(c.getString("cc"), it.key) } }
             for (key in keys) {
                 val open = procSlots.containsKey(key)
@@ -275,10 +335,21 @@ class StateProvider : ContentProvider() {
             "testAll" -> Thread { checkPool(synchronized(lock) { proxies.toList() }); rebalance() }.start()
             "openSlot" -> out.putInt("slot", openSlot(arg!!))
             "releaseSlot" -> { synchronized(lock) { procSlots.remove(arg) }; save(); changed() }
-            "acquire", "check" -> {
+            "acquire" -> {
+                // Kimlik açılıyor: IP'si çalışıyor görünüyorsa hemen ver (beklemeden), denetimi arkada yap.
+                // Denetim kötü çıkarsa kimliğe yeni IP gelir ve pencere haberdar edilir.
                 val ident = arg!!
                 if (ident == DIRECT) { res(null); return out }
-                val f = serial.submit<SbProxy?> { ensure(ident, method == "acquire") }
+                val quick = synchronized(lock) { getProxy(slots[ident])?.takeIf { it.status == "ok" && it.fails == 0 && it.exitIp !in usedIps(ident) } }
+                if (quick != null) { serial.submit { ensure(ident, force = true) }; proxyOut(quick); return out }
+                val f = serial.submit<SbProxy?> { ensure(ident, force = true) }
+                proxyOut(runCatching { f.get(90, TimeUnit.SECONDS) }.getOrNull())
+            }
+            "check", "failed" -> {
+                // failed: tarayıcı bu IP'yle bağlanamadı; denetim de başarısızsa hemen yenisi verilir
+                val ident = arg!!
+                if (ident == DIRECT) { res(null); return out }
+                val f = serial.submit<SbProxy?> { ensure(ident, force = method == "failed", definitive = method == "failed") }
                 proxyOut(runCatching { f.get(90, TimeUnit.SECONDS) }.getOrNull())
             }
             "nextIp" -> {

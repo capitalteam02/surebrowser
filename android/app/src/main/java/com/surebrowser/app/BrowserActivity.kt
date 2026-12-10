@@ -49,6 +49,7 @@ open class BrowserActivity : Activity() {
     private lateinit var bridge: ProxyBridge
     private val io = Executors.newCachedThreadPool()
     private val main = Handler(Looper.getMainLooper())
+    @Volatile private var searchEngine = "duckduckgo"   // ana iş parçacığında sağlayıcıyı beklememek için
     private var proxy: SbProxy? = null
     private var proxyReady = false
     private val pendingLoads = mutableListOf<() -> Unit>()
@@ -96,12 +97,15 @@ open class BrowserActivity : Activity() {
         var lastErrCheck = 0L
         bridge.onUpstreamError = {
             val now = System.currentTimeMillis()
-            if (now - lastErrCheck > 8_000) { lastErrCheck = now; Log.i(TAG, "upstream-error|$ident"); io.execute { applyProxy(Store.proxy(this, "acquire", ident), "error") } }
+            if (now - lastErrCheck > 8_000) { lastErrCheck = now; Log.i(TAG, "upstream-error|$ident"); io.execute { applyProxy(Store.proxy(this, "failed", ident), "error") } }
         }
         buildUi()
         setupProxyOverride()
         contentResolver.registerContentObserver(StateProvider.identUri(ident), false, identObserver)
-        io.execute { Store.call(this, "markUsed", ident) }
+        io.execute {
+            Store.call(this, "markUsed", ident)
+            searchEngine = runCatching { JSONObject(Store.str(this, "getSettings") ?: "{}").optString("search") }.getOrDefault("duckduckgo")
+        }
 
         // IP'yi al, sonra oturumu geri yükle
         io.execute {
@@ -356,7 +360,7 @@ open class BrowserActivity : Activity() {
                 val d = err.description?.toString() ?: ""
                 Log.i(TAG, "error|$ident|$d")
                 if (ident != DIRECT && ("PROXY" in d || "TUNNEL" in d || "SOCKS" in d || "CONNECTION" in d))
-                    io.execute { applyProxy(Store.proxy(this@BrowserActivity, "acquire", ident), "error") }
+                    io.execute { applyProxy(Store.proxy(this@BrowserActivity, "failed", ident), "error") }
             }
         }
         w.webChromeClient = object : WebChromeClient() {
@@ -429,7 +433,7 @@ open class BrowserActivity : Activity() {
             !s.contains(' ') && Regex("^[^\\s/]+\\.[a-z]{2,}(:\\d+)?(/.*)?$", RegexOption.IGNORE_CASE).matches(s) -> "https://$s"
             else -> {
                 val q = Uri.encode(s)
-                val eng = runCatching { JSONObject(Store.str(this, "getSettings") ?: "{}").optString("search") }.getOrDefault("duckduckgo")
+                val eng = searchEngine.also { io.execute { searchEngine = runCatching { JSONObject(Store.str(this, "getSettings") ?: "{}").optString("search") }.getOrDefault(searchEngine) } }
                 if (eng == "google") "https://www.google.com/search?q=$q" else "https://duckduckgo.com/?q=$q"
             }
         }

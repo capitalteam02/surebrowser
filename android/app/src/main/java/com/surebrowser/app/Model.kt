@@ -69,7 +69,10 @@ data class SbProxy(
     var ms: Long = 0,
     var err: String = "",
     var checkedAt: Long = 0,
+    var fails: Int = 0,            // art arda başarısız denetim; çalışan IP tek seferlik hatada "çöktü" sayılmaz
 ) {
+    @Volatile var busy: Boolean = false   // şu an deneniyor (durumu değiştirmez; kaydedilmez)
+
     val ccOrUnknown get() = cc.ifEmpty { UNKNOWN_CC }.uppercase()
     val key get() = "$type://$username@$host:$port"
 
@@ -78,7 +81,7 @@ data class SbProxy(
         put("username", username)
         put("password", if (withSecret) encrypt(password) else if (password.isNotEmpty()) "••••" else "")
         put("note", note); put("color", color ?: JSONObject.NULL)
-        put("status", status); put("exitIp", exitIp); put("cc", cc); put("country", country); put("city", city)
+        put("status", if (!withSecret && busy) "checking" else status); put("fails", fails); put("exitIp", exitIp); put("cc", cc); put("country", country); put("city", city)
         put("ms", ms); put("err", err); put("checkedAt", checkedAt)
     }
 
@@ -89,7 +92,7 @@ data class SbProxy(
             note = o.optString("note"), color = o.optString("color").takeIf { it.isNotEmpty() && it != "null" },
             status = o.optString("status", "unknown").let { if (it == "checking") "unknown" else it },
             exitIp = o.optString("exitIp"), cc = o.optString("cc"), country = o.optString("country"), city = o.optString("city"),
-            ms = o.optLong("ms"), err = o.optString("err"), checkedAt = o.optLong("checkedAt"),
+            ms = o.optLong("ms"), err = o.optString("err"), checkedAt = o.optLong("checkedAt"), fails = o.optInt("fails"),
         )
 
         /** Satır biçimleri: socks5://k:ş@h:p · h:p:k:ş · k:ş@h:p · h:p · "Not | proxy" */

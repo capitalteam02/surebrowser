@@ -133,6 +133,29 @@ object ProxyChecker {
         }
     }
 
+    @Volatile private var onlineAt = 0L
+    @Volatile private var onlineVal = true
+
+    /**
+     * Telefonun kendi interneti çalışıyor mu? Proxy denetimi başarısızsa önce buna bakılır:
+     * internet yoksa (mobil veri uyanıyor, Wi-Fi değişiyor…) proxy "çöktü" sayılmaz.
+     */
+    fun deviceOnline(ctx: android.content.Context): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - onlineAt < 15_000) return onlineVal
+        val v = run {
+            val cm = ctx.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@run false
+            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@run false
+            val hp = testHook()
+            val host = hp?.substringBefore(':') ?: "ipwho.is"
+            val port = hp?.substringAfter(':')?.toIntOrNull() ?: 443
+            runCatching { Socket().use { it.connect(InetSocketAddress(host, port), 6_000) }; true }.getOrDefault(false)
+        }
+        onlineAt = now; onlineVal = v
+        return v
+    }
+
     /** Testler için: adb shell setprop debug.surebrowser.ipcheck host:port (düz HTTP /ip) */
     private fun testHook(): String? = runCatching {
         val c = Class.forName("android.os.SystemProperties")

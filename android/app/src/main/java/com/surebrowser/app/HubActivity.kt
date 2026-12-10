@@ -57,15 +57,40 @@ class HubActivity : Activity() {
     override fun onDestroy() { contentResolver.unregisterContentObserver(observer); super.onDestroy() }
     override fun onResume() { super.onResume(); refresh() }
 
+    private var lastState: String? = null
+    private var touching = false
+    private var touchEndAt = 0L
+    private var deferred: String? = null
+
+    /** Parmak ekrandayken ekranı yeniden çizmeyiz: kart parmağın altında değişirse dokunuş kaybolur. */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> touching = true
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> { touching = false; touchEndAt = android.os.SystemClock.uptimeMillis() }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun refresh() {
         if (renderPending) return
         renderPending = true
         main.postDelayed({
             io.execute {
                 val s = Store.str(this, "state")
-                main.post { renderPending = false; if (s != null) { S = JSONObject(s); render() } }
+                main.post { renderPending = false; apply(s) }
             }
-        }, 120)
+        }, 250)
+    }
+
+    private fun apply(s: String?) {
+        if (s == null || s == lastState) return   // değişiklik yoksa hiç çizme
+        val busy = touching || android.os.SystemClock.uptimeMillis() - touchEndAt < 400 || (currentFocus is EditText && tab != "ids")
+        if (busy) {
+            if (deferred == null) main.postDelayed({ val d = deferred; deferred = null; apply(d) }, 500)
+            deferred = s
+            return
+        }
+        lastState = s; S = JSONObject(s); render()
     }
 
     private fun renderTabs() {
@@ -77,6 +102,7 @@ class HubActivity : Activity() {
                 setTextColor(if (on) Pal.bar(context) else Pal.ink(context))
                 ripple(rounded(if (on) Pal.ink(context) else Pal.surface(context), dp(18).toFloat()))
                 setOnClickListener { tab = k; render() }
+                isSoundEffectsEnabled = true
             }, lp(-2, -2).margins(r = dp(6)))
         }
     }
@@ -193,6 +219,7 @@ class HubActivity : Activity() {
         row.add(typeSp, lp(0, -2, 1f)); row.add(colorSp, lp(0, -2, 1f))
         row.add(button("Havuza ekle", true) {
             val t = input.text.toString(); if (t.isBlank()) return@button
+            input.clearFocus(); (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
             val color = if (colorSp.selectedItemPosition == 0) null else COLORS[colorSp.selectedItemPosition - 1].key
             io.execute {
                 val r = JSONObject(Store.str(this, "import", t, Store.bundle("type" to types[typeSp.selectedItemPosition], "color" to color)) ?: "{}")

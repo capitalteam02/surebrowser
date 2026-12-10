@@ -14,6 +14,8 @@ class TestHook : BroadcastReceiver() {
                 when (intent.getStringExtra("op")) {
                     "import" -> Log.i("SBTEST", "import|" + Store.str(ctx, "import", intent.getStringExtra("text")!!.replace("~~", "\n"), Store.bundle("type" to "http")))
                     "state" -> Log.i("SBTEST", "state|" + Store.str(ctx, "state"))
+                    "statefile" -> { java.io.File(ctx.cacheDir, "sbstate.json").writeText(Store.str(ctx, "state") ?: "null"); Log.i("SBTEST", "statefile|" + intent.getStringExtra("n")) }
+                    "call" -> Log.i("SBTEST", "call|" + intent.getStringExtra("method") + "|" + Store.str(ctx, intent.getStringExtra("method")!!, intent.getStringExtra("arg")))
                     "note" -> Store.call(ctx, "updateProxy", intent.getStringExtra("id"), Store.bundle("note" to intent.getStringExtra("note")))
                     "open" -> {
                         val ident = intent.getStringExtra("ident")!!
