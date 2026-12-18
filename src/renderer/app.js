@@ -104,6 +104,11 @@ function toggleSelect(id) {
 }
 function flashSelectBar() { const b = $('selectBar'); b.classList.remove('shake'); void b.offsetWidth; b.classList.add('shake'); }
 
+let pointerHeld = false;
+let renderPending = false;
+// Fare basılıyken çizim, bırakınca yapılır (bkz. aşağıdaki pointerdown/pointerup)
+function renderSoon() { if (pointerHeld) renderPending = true; else render(); }
+
 const GDND = 'application/x-surebrowser-group';
 let dragGroupId = null;
 const hasGroupDrag = (e) => [...(e.dataTransfer.types || [])].includes(GDND);
@@ -129,7 +134,7 @@ function groupChip(g) {
   const isCur = S.currentGroupId === g.id;
   if (renamingGroup === g.id) {
     const input = el('input', { class: 'gchip-rename', value: g.name, maxlength: '30', 'aria-label': 'Grup adı' });
-    const done = (save) => { if (renamingGroup !== g.id) return; renamingGroup = null; if (save && input.value.trim()) pt.renameGroup(g.id, input.value); render(); };
+    const done = (save) => { if (renamingGroup !== g.id) return; renamingGroup = null; if (save && input.value.trim()) pt.renameGroup(g.id, input.value); renderSoon(); };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); });
     input.addEventListener('blur', () => done(true));
     setTimeout(() => { input.focus(); input.select(); }, 0);
@@ -169,7 +174,7 @@ function benchDropTarget(node, benchId) {
 function benchChip(b) {
   if (renamingBench === b.id) {
     const input = el('input', { class: 'gchip-rename bench', value: b.name, maxlength: '30', 'aria-label': 'Tezgah adı' });
-    const done = (save) => { if (renamingBench !== b.id) return; renamingBench = null; if (save && input.value.trim()) pt.renameBench(b.id, input.value); render(); };
+    const done = (save) => { if (renamingBench !== b.id) return; renamingBench = null; if (save && input.value.trim()) pt.renameBench(b.id, input.value); renderSoon(); };
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); });
     input.addEventListener('blur', () => done(true));
     setTimeout(() => { input.focus(); input.select(); }, 0);
@@ -190,6 +195,9 @@ function renderBenches() {
   if (renamingBench && editing) return;
   const benches = S.benches || [];
   const free = (S.groups || []).filter((g) => !g.benchId).length;
+  const sig = JSON.stringify([renamingBench, S.benchId || null, free, benches.map((b) => [b.id, b.name, b.groupIds.length])]);
+  if (sig === $('benches').dataset.sig) return; // değişiklik yok: düğmeleri silip yeniden yapma
+  $('benches').dataset.sig = sig;
   const none = el('button', {
     class: 'bchip loose' + (S.benchId ? '' : ' current'),
     title: 'Hiçbir tezgaha ait olmayan gruplar\nGrup etiketini buraya sürükleyin: tezgahtan çıkarır',
@@ -216,6 +224,9 @@ function renderGroups() {
   }, 'Grupsuz', el('span', { class: 'n' }, String(loose)));
   tabDropTarget(looseChip, null);
   const curBench = S.benchId && (S.benches || []).find((b) => b.id === S.benchId);
+  const sig = JSON.stringify([renamingGroup, S.currentGroupId || null, loose, S.groupMax, curBench && curBench.name, groups.map((g) => [g.id, g.name, g.tabIds.length])]);
+  if (sig === box.dataset.sig) { renderWinTitle(); return; }
+  box.dataset.sig = sig;
   const addChip = el('button', { class: 'gchip add', title: `Yeni grup: önce bir sekme açın (ülke ve renk seçin), sonra + ile ekleyin (en fazla 6)${curBench ? `\n${curBench.name} içine eklenir` : ''}`, onclick: () => pt.openPicker(null, 'new') }, '+ Yeni grup');
   box.replaceChildren(looseChip, ...groups.map(groupChip), addChip);
   renderWinTitle();
@@ -856,7 +867,26 @@ pt.onFocusAddress(() => {
   if (T) { T.input.focus(); T.input.select(); return; }
   addr.focus(); addr.select();
 });
-pt.onState((s) => { S = s; try { render(); } catch (e) { console.error('render: ' + e.stack); } });
+// Fare basılıyken satırları yeniden çizmeyiz: düğme basma ile bırakma arasında silinip yeniden
+// oluşturulursa tıklama hiç gerçekleşmez (sayfalar yüklenirken durum saniyede birkaç kez gelir).
+const safeRender = () => { try { render(); } catch (e) { console.error('render: ' + e.stack); } };
+window.addEventListener('pointerdown', (e) => { if (e.button === 0) pointerHeld = true; }, true);
+const releasePointer = () => {
+  if (!pointerHeld) return;
+  pointerHeld = false;
+  // tıklama olayı bırakmadan hemen sonra gelir; çizimi ondan sonraya bırak
+  if (renderPending) setTimeout(() => { if (!pointerHeld && renderPending) { renderPending = false; safeRender(); } }, 0);
+};
+window.addEventListener('pointerup', releasePointer, true);
+window.addEventListener('pointercancel', releasePointer, true);
+window.addEventListener('dragend', releasePointer, true);
+window.addEventListener('blur', releasePointer);
+pt.onState((s) => {
+  S = s;
+  if (pointerHeld) { renderPending = true; return; }
+  renderPending = false;
+  safeRender();
+});
 pt.getState().then((s) => { S = s; render(); });
 setInterval(renderNav, 5000);
 
