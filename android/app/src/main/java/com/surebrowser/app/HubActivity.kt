@@ -231,7 +231,7 @@ class HubActivity : Activity() {
             }
         })
         content.add(row); content.add(note)
-        content.add(text("Ülke otomatik bulunur. \"Not | proxy\" yazarsanız not o IP'ye eklenir.", 12f, Pal.muted(this)), lp().margins(b = dp(12)))
+        content.add(text("Ülke otomatik bulunur. \"İsim | proxy\" yazarsanız isim o proxy'nin IP'sine verilir.", 12f, Pal.muted(this)), lp().margins(b = dp(12)))
 
         val proxies = S.optJSONArray("proxies") ?: JSONArray()
         val head = hbox()
@@ -282,7 +282,7 @@ class HubActivity : Activity() {
 
     private fun editProxy(p: JSONObject) {
         val v = vbox(dp(18))
-        val note = EditText(this).apply { hint = "Not (pencere adında ve üst çubukta görünür)"; setText(p.optString("note")); setSingleLine() }
+        val note = EditText(this).apply { hint = "Bu IP'nin ismi (IP değişirse görünmez)"; setText(p.optString("note")); setSingleLine() }
         val colorSp = Spinner(this).apply {
             adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("Otomatik") + COLORS.map { it.name })
             setSelection(COLORS.indexOfFirst { it.key == p.optString("color") } + 1)
@@ -291,7 +291,7 @@ class HubActivity : Activity() {
         AlertDialog.Builder(this).setTitle("${p.optString("host")}:${p.optInt("port")}").setView(v)
             .setPositiveButton("Kaydet") { _, _ ->
                 val color = if (colorSp.selectedItemPosition == 0) "" else COLORS[colorSp.selectedItemPosition - 1].key
-                io.execute { Store.call(this, "updateProxy", p.optString("id"), Store.bundle("note" to note.text.toString(), "color" to color)) }
+                io.execute { Store.call(this, "updateProxy", p.optString("id"), Store.bundle("note" to note.text.toString(), "ip" to p.optString("exitIp"), "color" to color)) }
             }
             .setNeutralButton("Dene") { _, _ -> io.execute { Store.call(this, "testProxy", p.optString("id")) } }
             .setNegativeButton("Sil") { _, _ -> io.execute { Store.call(this, "deleteProxy", p.optString("id")) } }

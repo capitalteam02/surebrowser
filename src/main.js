@@ -92,6 +92,7 @@ const storeFile = () => path.join(app.getPath('userData'), 'surebrowser.json');
 let store = {
   version: 3, proxies: [], slots: {}, windows: [], passwords: [], neverSave: [], used: [],
   settings: { search: 'duckduckgo', savePasswords: true, autofill: true, perCountry: 10 },
+  ipNames: {}, // çıkış IP'si → isim. İsim renge ya da proxy satırına değil, IP adresine aittir
   perms: {},   // "kimlik|origin" → { notifications: 'allow' | 'block', ... }
 };
 
@@ -119,8 +120,31 @@ function loadStore() {
     neverSave: raw.neverSave || [],
     used: v3 ? (raw.used || []) : [],
     settings: { ...store.settings, ...(raw.settings || {}) },
+    ipNames: { ...(raw.ipNames || {}) },
     perms: raw.perms || {},
   };
+  // Eski kayıt: notlar proxy satırındaydı → bilinen son IP'ye bağla
+  if (!raw.ipNames) for (const p of store.proxies) if (p.note && p.exitIp && !nameOfIp(p.exitIp)) store.ipNames[p.exitIp] = p.note;
+  for (const p of store.proxies) if (p.exitIp) p.note = nameOfIp(p.exitIp);
+}
+
+/* p.note her zaman o anki IP'nin ismidir. IP'si henüz bilinmeyen proxy'de geçici olarak bekler,
+   ilk IP bulununca ona bağlanır. IP değişirse isim gider; aynı IP geri gelirse isim de gelir. */
+const nameOfIp = (ip) => (ip && Object.hasOwn(store.ipNames, ip) ? store.ipNames[ip] : '');
+function setIpName(ip, name) {
+  if (name) store.ipNames[ip] = name; else delete store.ipNames[ip];
+  for (const p of store.proxies) if (p.exitIp === ip) p.note = name;
+}
+function setExitIp(p, ip) {
+  const prevIp = p.exitIp, prevName = p.note;
+  if (prevIp === ip) return false;
+  p.exitIp = ip;
+  if (!prevIp && prevName) setIpName(ip, prevName); else p.note = nameOfIp(ip);
+  const key = slotOfProxy(p.id);
+  if (prevIp && prevName && prevName !== p.note && key && tabOnSlot(key)) {
+    notify(`${slotLabel(key)}: IP değişti (${prevIp} → ${ip}). "${prevName}" ismi eski IP'ye ait, ${p.note ? `yeni IP'nin ismi "${p.note}"` : 'yeni IP isimsiz'}.`, 'warn');
+  }
+  return true;
 }
 
 function tabHistory(t) {
@@ -249,11 +273,13 @@ function checkOne(p, { retry = true } = {}) {
     if (!r.ok && retry) { await new Promise((res) => setTimeout(res, 1500)); r = await checkProxy(p); }
     p.checkedAt = Date.now();
     p.ms = r.ms;
+    let ipChanged = false;
     if (r.ok) {
-      Object.assign(p, { status: 'ok', exitIp: r.ip, err: '' });
+      Object.assign(p, { status: 'ok', err: '' });
+      ipChanged = setExitIp(p, r.ip);
       if (r.cc) Object.assign(p, { cc: r.cc.toUpperCase(), country: r.country, city: r.city || '' });
     } else Object.assign(p, { status: 'dead', err: r.err });
-    if (prev !== p.status) saveStore();
+    if (prev !== p.status || ipChanged) saveStore();
     pushState();
     return r;
   })();
@@ -1668,7 +1694,12 @@ function wire() {
   ipcMain.on('proxy:update', (_e, { id, patch }) => {
     const p = getProxy(id);
     if (!p) return;
-    if ('note' in patch) p.note = String(patch.note || '').slice(0, 80);
+    if ('note' in patch) {
+      const name = String(patch.note || '').trim().slice(0, 80);
+      // patch.ip: isim yazılmaya başlandığında görünen IP. Yazarken IP değiştiyse isim yeni IP'ye geçmesin
+      const ip = patch.ip || p.exitIp;
+      if (ip) setIpName(ip, name); else p.note = name;
+    }
     if ('color' in patch) p.color = patch.color || null;
     saveStore(); pushState();
     if ('color' in patch) rebalance();

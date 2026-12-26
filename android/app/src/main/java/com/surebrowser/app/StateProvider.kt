@@ -37,6 +37,7 @@ class StateProvider : ContentProvider() {
     private val neverSave = mutableListOf<String>()
     private val sessions = mutableMapOf<String, JSONObject>()   // kimlik → {tabs:[{url,title}], active}
     private val used = mutableSetOf<String>()
+    private val ipNames = mutableMapOf<String, String>()       // çıkış IP'si → isim (isim renge ya da proxy satırına değil, IP'ye aittir)
     private var settings = JSONObject().put("search", "duckduckgo").put("savePasswords", true).put("autofill", true)
 
     private val serial = Executors.newSingleThreadExecutor()
@@ -80,6 +81,25 @@ class StateProvider : ContentProvider() {
         o.optJSONObject("sessions")?.let { s -> s.keys().forEach { sessions[it] = s.getJSONObject(it) } }
         o.optJSONArray("used")?.let { a -> for (i in 0 until a.length()) used += a.getString(i) }
         o.optJSONObject("settings")?.let { settings = it }
+        val names = o.optJSONObject("ipNames")
+        if (names != null) names.keys().forEach { ipNames[it] = names.getString(it) }
+        // Eski kayıt: notlar proxy satırındaydı → bilinen son IP'ye bağla
+        else proxies.forEach { if (it.note.isNotEmpty() && it.exitIp.isNotEmpty()) ipNames.putIfAbsent(it.exitIp, it.note) }
+        proxies.forEach { if (it.exitIp.isNotEmpty()) it.note = ipNames[it.exitIp] ?: "" }
+    }
+
+    /** p.note her zaman o anki IP'nin ismidir; IP'si henüz bilinmeyen proxy'de bekler, ilk IP'ye bağlanır. (lock içinde çağrılır) */
+    private fun setIpName(ip: String, name: String) {
+        if (name.isEmpty()) ipNames.remove(ip) else ipNames[ip] = name
+        proxies.forEach { if (it.exitIp == ip) it.note = name }
+    }
+
+    /** IP değişirse isim gider; aynı IP geri gelirse isim de gelir. (lock içinde çağrılır) */
+    private fun setExitIp(p: SbProxy, ip: String) {
+        val prev = p.exitIp
+        if (prev == ip) return
+        p.exitIp = ip
+        if (prev.isEmpty() && p.note.isNotEmpty()) setIpName(ip, p.note) else p.note = ipNames[ip] ?: ""
     }
 
     /** Diske yazma arka planda ve toplu: her denetimde dosyayı yeniden yazmak ekranı yavaşlatıyordu. */
@@ -97,6 +117,7 @@ class StateProvider : ContentProvider() {
         o.put("passwords", JSONArray(passwords.map { JSONObject(it.toString()).put("password", Crypto.enc(it.optString("password"))) }))
         o.put("neverSave", JSONArray(neverSave)); o.put("used", JSONArray(used.toList()))
         o.put("sessions", JSONObject(sessions as Map<*, *>)); o.put("settings", settings)
+        o.put("ipNames", JSONObject(ipNames as Map<*, *>))
         val tmp = File(file.path + ".tmp"); tmp.writeText(o.toString()); tmp.renameTo(file)
     }
 
@@ -126,13 +147,16 @@ class StateProvider : ContentProvider() {
                 if (!r.ok && retry) { Thread.sleep(2000); r = runCatching { ProxyChecker.check(p) }.getOrElse { CheckResult(false, err = it.message ?: "hata") } }
                 val online = r.ok || ProxyChecker.deviceOnline(context!!)
                 var becameOk = false
+                var idents = emptyArray<String>()
                 synchronized(lock) {
                     p.busy = false
                     checking.remove(p.id)
                     if (r.ok) {
                         if (p.status != "ok" || p.exitIp != r.ip) becameOk = true
+                        // IP değiştiyse açık pencere yeni IP'yi ve ismini hemen göstersin
+                        if (p.exitIp != r.ip) idents = slots.filterValues { it == p.id }.keys.toTypedArray()
                         p.checkedAt = System.currentTimeMillis(); p.ms = r.ms
-                        p.status = "ok"; p.fails = 0; p.exitIp = r.ip; p.err = ""
+                        p.status = "ok"; p.fails = 0; setExitIp(p, r.ip); p.err = ""
                         if (r.cc.isNotEmpty()) { p.cc = r.cc.uppercase(); p.country = r.country; p.city = r.city }
                     } else if (!online) {
                         p.err = "Telefonda internet yok, sonra tekrar denenecek"
@@ -142,7 +166,7 @@ class StateProvider : ContentProvider() {
                         p.status = if (p.status == "ok" && p.fails < 2 && !definitive) "ok" else "dead"
                     }
                 }
-                save(); changed()
+                save(); changed(*idents)
                 if (becameOk) rebalance() // yeni çalışan IP boş renge hemen verilsin (tüm havuzun bitmesi beklenmez)
                 r
             }.also { checking[p.id] = it; p.busy = true }
@@ -317,13 +341,19 @@ class StateProvider : ContentProvider() {
                 res(JSONObject().put("added", added).put("dup", dup).put("bad", bad))
             }
             "updateProxy" -> {
+                val ids = mutableSetOf(arg)
                 synchronized(lock) {
                     getProxy(arg)?.let { p ->
-                        if (x.containsKey("note")) p.note = (x.getString("note") ?: "").take(80)
+                        if (x.containsKey("note")) {
+                            val name = (x.getString("note") ?: "").trim().take(80)
+                            // ip: isim yazılırken görünen IP; bu arada IP değiştiyse isim yeni IP'ye geçmesin
+                            val ip = x.getString("ip")?.ifEmpty { null } ?: p.exitIp
+                            if (ip.isNotEmpty()) { setIpName(ip, name); proxies.filter { it.exitIp == ip }.forEach { ids += it.id } } else p.note = name
+                        }
                         if (x.containsKey("color")) p.color = x.getString("color")?.takeIf { it.isNotEmpty() }
                     }
                 }
-                save(); changed(*synchronized(lock) { slots.filterValues { it == arg }.keys.toTypedArray() })
+                save(); changed(*synchronized(lock) { slots.filterValues { it in ids }.keys.toTypedArray() })
                 if (x.containsKey("color")) rebalance()
             }
             "deleteProxy" -> {

@@ -286,7 +286,7 @@ function renderTabs() {
       class: 'tab' + (t.id === S.activeTabId ? ' active' : '') + (narrow ? ' narrow' : '') + (t.slot ? '' : ' direct') + (t.blocked ? ' blocked' : '')
         + (g ? ' grouped' + (S.gridGroupId === g.id ? ' group-on' : '') : '') + (selectMode ? ' selecting' : '') + (selected.has(t.id) ? ' selected' : ''),
       role: 'tab', 'aria-selected': String(t.id === S.activeTabId),
-      title: `${title}\n${t.slot ? identLabel(t.slot) : 'Proxysiz'}${p ? ` · ${p.exitIp}` : ''}${p && p.note ? `\nNot: ${p.note}` : ''}\nPencere dışına sürükleyerek ayırabilirsiniz`,
+      title: `${title}\n${t.slot ? identLabel(t.slot) : 'Proxysiz'}${p ? ` · ${p.exitIp}` : ''}${p && p.note ? `\nIP ismi: ${p.note}` : ''}\nPencere dışına sürükleyerek ayırabilirsiniz`,
       style: `--tc:${c.hex};--tc-ink:${inkFor(c.hex)}`,
       draggable: 'true',
       onmousedown: (e) => {
@@ -525,7 +525,7 @@ function renderNav() {
 
   const tag = $('noteTag');
   if (!$('noteEdit').hidden) { /* düzenleniyor */ } else if (p) {
-    tag.textContent = p.note || 'Not ekle';
+    tag.textContent = p.note || 'IP\'ye isim ver';
     tag.classList.toggle('empty', !p.note);
   } else {
     tag.textContent = t ? (t.slot ? 'IP yok' : 'Proxysiz') : 'Sekme yok';
@@ -649,8 +649,8 @@ function renderPool() {
     const live = activeIds.get(p.id);
     const col = colorOf(live ? parseSlot(live).color : p.color);
     const [st, stCls] = statusText(p);
-    const note = el('input', { value: p.note || '', placeholder: 'Not (sol altta etiket olarak görünür)', maxlength: '80', 'aria-label': 'Not' });
-    note.addEventListener('change', () => { if (note.value !== (p.note || '')) pt.updateProxy(p.id, { note: note.value }); });
+    const note = el('input', { value: p.note || '', placeholder: 'Bu IP\'nin ismi', title: 'İsim bu IP adresine aittir; IP değişirse görünmez, aynı IP gelince geri gelir', maxlength: '80', 'aria-label': 'IP ismi' });
+    note.addEventListener('change', () => { if (note.value !== (p.note || '')) pt.updateProxy(p.id, { note: note.value, ip: p.exitIp }); });
     note.addEventListener('keydown', (e) => { if (e.key === 'Enter') note.blur(); });
     return el('li', { class: 'item' + (p.status === 'dead' ? ' dead' : ''), style: col ? colorVars(col.hex, 's') : '' },
       el('div', { class: 'addr' },
@@ -817,12 +817,14 @@ noteTag.onclick = () => {
   if (!p) return;
   noteEdit.value = p.note || '';
   noteEdit.dataset.id = p.id;
+  noteEdit.dataset.ip = p.exitIp || '';
+  noteEdit.dataset.old = p.note || '';
   noteTag.hidden = true; noteEdit.hidden = false;
   noteEdit.focus(); noteEdit.select();
 };
 const endNote = (save) => {
   if (noteEdit.hidden) return;
-  if (save) pt.updateProxy(noteEdit.dataset.id, { note: noteEdit.value.trim() });
+  if (save && noteEdit.value.trim() !== noteEdit.dataset.old) pt.updateProxy(noteEdit.dataset.id, { note: noteEdit.value.trim(), ip: noteEdit.dataset.ip });
   noteEdit.hidden = true; noteTag.hidden = false;
   renderNav();
 };

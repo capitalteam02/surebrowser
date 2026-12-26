@@ -92,8 +92,8 @@
 
   <!-- Alt çubuk: not etiketi solda -->
   <footer class="statusbar" id="statusbar">
-    <button class="note-tag" id="noteTag" title="Bu IP'nin notunu düzenle"></button>
-    <input class="note-edit" id="noteEdit" maxlength="80" placeholder="Bu IP için not yazın, Enter" hidden aria-label="IP notu">
+    <button class="note-tag" id="noteTag" title="Bu IP'nin ismi. İsim IP adresine aittir; IP değişirse görünmez"></button>
+    <input class="note-edit" id="noteEdit" maxlength="80" placeholder="Bu IP'ye isim yazın, Enter" hidden aria-label="IP ismi">
     <span class="status-ip" id="statusIp"></span>
     <div class="pw-prompt" id="pwPrompt" hidden>
       <svg viewBox="0 0 16 16"><circle cx="5.5" cy="8" r="3"/><path d="M8.5 8H14M12 8v2.5"/></svg>
@@ -144,7 +144,7 @@ Instagram hesabı | http://5.6.7.8:3128"></textarea>
           <label class="mini-field"><span>Renk</span><select id="importColor"></select></label>
           <button class="btn primary" id="importBtn">Havuza ekle</button>
         </div>
-        <p class="hint">Ülke otomatik bulunur. "Not | proxy" yazarsanız not o IP'ye eklenir.</p>
+        <p class="hint">Ülke otomatik bulunur. "İsim | proxy" yazarsanız isim o proxy'nin IP'sine verilir.</p>
         <p class="note" id="importNote" hidden></p>
       </section>
 
@@ -157,7 +157,7 @@ Instagram hesabı | http://5.6.7.8:3128"></textarea>
           </div>
         </div>
         <div class="filters">
-          <input id="poolSearch" placeholder="IP, ülke, not veya adres ara" aria-label="Havuzda ara">
+          <input id="poolSearch" placeholder="IP, ülke, isim veya adres ara" aria-label="Havuzda ara">
           <select id="poolFilter" aria-label="Duruma göre süz">
             <option value="all">Tümü</option><option value="ok">Çalışan</option>
             <option value="dead">Çöken</option><option value="unknown">Denenmedi</option>
